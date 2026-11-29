@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.29 (2026-11-29)
+
+- **CLAUDE.md imports count.** windvane leaves out of the banner, the prompt notes and the agent briefs any rule your CLAUDE.md already states, since that file is in the model's context anyway. It read only the CLAUDE.md files themselves, so a CLAUDE.md that imports its text with `@AGENTS.md` (or any `@path`) covered nothing and every rule was repeated. The imported files now count, read as Claude Code reads them: relative to the importing file, up to five hops, each file once, and never from inside code or an email address.
+
 ## 1.0.28 (2026-11-29)
 
 - **The resume prompt is a fallback.** After a compaction windvane started, Claude Code sometimes resumes the work by itself, with a turn that has no prompt, and windvane's resume prompt then ran as a second turn that only restated the state: about a quarter of such compactions on Claude Code 2.1.332. The prompt now waits five seconds and is sent only when no such turn has started and you have not typed. A check that was meant to drop a stale resume prompt as it was submitted could never run (a plugin's own prompt does not pass its own hooks) and is gone; the check before sending covers it.

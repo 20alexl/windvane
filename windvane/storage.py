@@ -52,17 +52,56 @@ def _clauses(text: str) -> list:
     return out
 
 
+_IMPORT = re.compile(r"(?<![\w`@])@((?:~/|/|\.{1,2}/)?[\w.\-/\\~]+)")
+_FENCE = re.compile(r"^\s*(```|~~~)")
+_CODE_SPAN = re.compile(r"`[^`]*`")
+
+
+def _md_with_imports(md: Path, depth: int, seen: set) -> list:
+    """The text of one memory file and of the files it imports with `@path`,
+    as Claude Code reads them: relative to the importing file (or `~/`, or
+    absolute), up to five hops, never from inside a code span or fence, each
+    file once."""
+    try:
+        key = md.resolve()
+        if key in seen or not md.is_file() or md.stat().st_size >= 200_000:
+            return []
+        seen.add(key)
+        text = md.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return []
+    out = [text]
+    if depth >= 5:
+        return out
+    in_fence = False
+    for line in text.splitlines():
+        if _FENCE.match(line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        for m in _IMPORT.finditer(_CODE_SPAN.sub(" ", line)):
+            target = m.group(1).rstrip(".,;:)")
+            path = Path(target).expanduser() if target.startswith("~/") else Path(target)
+            if not path.is_absolute():
+                path = md.parent / path
+            out.extend(_md_with_imports(path, depth + 1, seen))
+    return out
+
+
 def _claude_md_text(project_dir: str) -> str:
     """The CLAUDE.md files Claude Code loads for the project, joined: its own
     and its ancestors' up the tree (a hub's CLAUDE.md binds a spoke, and the
-    rules a spoke inherits repeat it). Empty when there is none."""
+    rules a spoke inherits repeat it), with the files each imports. Empty when
+    there is none."""
     texts: list = []
+    seen: set = set()
     try:
         here = Path(project_dir)
         for _ in range(8):
             md = here / "CLAUDE.md"
-            if md.exists() and md.stat().st_size < 200_000:
-                texts.append(md.read_text(encoding="utf-8", errors="ignore"))
+            if md.exists():
+                texts.extend(_md_with_imports(md, 0, seen))
             if here.parent == here:
                 break
             here = here.parent

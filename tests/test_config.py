@@ -624,6 +624,32 @@ def test_rules_counts_and_the_claude_md_filter(tmp_path):
     assert storage.filter_rules_in_claude_md([{"id": "r9", "content": "Never push."}], str(proj)) != []
 
 
+def test_claude_md_imports_count_as_the_file(tmp_path):
+    """A CLAUDE.md that imports another file with `@path` covers the rules that
+    file states, as Claude Code loads it: relative to the importing file, a
+    few levels deep, never from inside code. An address is not an import."""
+    from windvane import storage
+
+    proj = tmp_path / "app"
+    (proj / "docs").mkdir(parents=True)
+    rule = [{"id": "r1", "content": "Never force push the main branch."}]
+    (proj / "CLAUDE.md").write_bytes(b"@AGENTS.md\n")
+    (proj / "AGENTS.md").write_bytes(b"- Never force push the main branch.\n")
+    assert storage.filter_rules_in_claude_md(rule, str(proj)) == []
+    # Nested, relative to the file that imports.
+    (proj / "AGENTS.md").write_bytes(b"See @docs/rules.md for the rest.\n")
+    (proj / "docs" / "rules.md").write_bytes(b"@more.md\n")
+    (proj / "docs" / "more.md").write_bytes(b"- Never force push the main branch.\n")
+    assert storage.filter_rules_in_claude_md(rule, str(proj)) == []
+    # A cycle ends.
+    (proj / "docs" / "more.md").write_bytes(b"@rules.md\n")
+    assert storage.filter_rules_in_claude_md(rule, str(proj)) == rule
+    # Inside a code span or a fence, and in an address, it is text.
+    (proj / "docs" / "more.md").write_bytes(b"- Never force push the main branch.\n")
+    (proj / "CLAUDE.md").write_bytes(b"Run `@AGENTS.md` or mail a@AGENTS.md\n```\n@AGENTS.md\n```\n")
+    assert storage.filter_rules_in_claude_md(rule, str(proj)) == rule
+
+
 def test_says_not_reads_the_instruction_and_not_its_flags_or_reason():
     from windvane.storage import says_not
 
