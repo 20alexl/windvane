@@ -82,6 +82,13 @@ const compactPending = atom({ plugin: 'windvane', key: 'compactPending' } as con
 
 const MIRROR_EVERY_MS = 10_000
 
+// After a compaction windvane started, Claude Code sometimes resumes the work
+// by itself (a turn with no prompt); the resume prompt then ran as a second
+// turn that only restated the state (about a quarter of compactions on
+// 2.1.332, read from the transcripts on 2026-11-29). The prompt waits this
+// long and is sent only when no such turn has started.
+const RESUME_GRACE_MS = 5_000
+
 // The prompt that resumes the work after a compaction windvane started
 // (continue_after_compact). The engine runs it as a turn of its own once the
 // session is idle, framed under the plugin's name. The rules and the
@@ -493,6 +500,10 @@ export const register: Register = (on, options) => {
   let turnBeganAt: number | undefined
   let personPromptAt: number | undefined
   const continueStale = () => turnBeganAt !== undefined && personPromptAt !== undefined && personPromptAt > turnBeganAt + 100
+  // Set when a compaction windvane started has stood, cleared by the first
+  // turn Claude Code starts with no prompt after it (it resumed by itself).
+  let awaitingResume = false
+  let resumedBySelf = false
   const early = settings.earlyCompaction
   let doorBudget: number | undefined // the door's budget, read once per load
 
@@ -516,8 +527,8 @@ export const register: Register = (on, options) => {
   // starts the next turn by itself, and leaves the note alone; so does a
   // delivery into the running turn (a peer session's message, a task
   // notification, a subagent's prompt), which is not the person continuing
-  // the session. A continue of windvane's that is already stale is dropped
-  // (a second net under the check made before it is submitted).
+  // the session. windvane's own continue never reaches this hook (a plugin's
+  // submit passes every hook but its own), so it is judged before it is sent.
   on('prompt.submit', async ($, e, next) => {
     const origin = e.origin as { kind?: string; name?: string } | undefined
     const ours = origin?.kind === 'plugin' && origin.name === PLUGIN
@@ -526,7 +537,6 @@ export const register: Register = (on, options) => {
       if (compactAsked && !compactRequested) return next({ ...e, context: [...(e.context ?? []), PENDING_NOTE] })
       return next(e)
     }
-    if (e.text === CONTINUE_TEXT && continueStale()) return { drop: `${PLUGIN}: the session already continued, so the resume prompt was dropped` }
     return next(e)
   })
 
@@ -888,6 +898,14 @@ export const register: Register = (on, options) => {
   // left to a timer lost the race against a prompt queued for the next turn
   // ("a turn is running"). The hook's budget stops while a $ call is in
   // flight, so the compaction costs it nothing.
+  // A turn Claude Code starts with no prompt while the resume prompt waits is
+  // its own continuation after the compaction (TurnStartInput: "" for a turn
+  // started without a typed prompt).
+  on('turn.start', async ($, e, next) => {
+    if (awaitingResume && e.text === '') resumedBySelf = true
+    return next(e)
+  })
+
   on('turn.complete', async ($, e, next) => {
     if ((e as unknown as { agentId?: string }).agentId !== undefined) return next(e)
     // A turn ended: the next reading is the rewritten conversation's.
@@ -926,10 +944,17 @@ export const register: Register = (on, options) => {
         $.ui.log(`${PLUGIN}: compaction not done, retried at the next turn end: ${String(err)}`, { to: 'debug' })
       }
       if (compacted && settings.continueAfterCompact) {
-        // The resume prompt once the hook has returned: a prompt the person
-        // queued during the compaction runs first, and that case is read
-        // where the prompt is submitted.
-        $.clock.after(0, () => {
+        // The resume prompt, a fallback: it waits RESUME_GRACE_MS after the
+        // hook has returned and is sent only when Claude Code has not
+        // resumed by itself and the person has not typed meanwhile.
+        awaitingResume = true
+        resumedBySelf = false
+        $.clock.after(RESUME_GRACE_MS, () => {
+          awaitingResume = false
+          if (resumedBySelf) {
+            $.ui.log(`${PLUGIN}: Claude Code resumed after the compaction; no resume prompt`)
+            return
+          }
           if (continueStale()) {
             $.ui.log(`${PLUGIN}: the person continued the session during the compaction; no resume prompt`)
             return

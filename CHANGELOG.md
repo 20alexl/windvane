@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.28 (2026-11-29)
+
+- **The resume prompt is a fallback.** After a compaction windvane started, Claude Code sometimes resumes the work by itself, with a turn that has no prompt, and windvane's resume prompt then ran as a second turn that only restated the state: about a quarter of such compactions on Claude Code 2.1.332. The prompt now waits five seconds and is sent only when no such turn has started and you have not typed. A check that was meant to drop a stale resume prompt as it was submitted could never run (a plugin's own prompt does not pass its own hooks) and is gone; the check before sending covers it.
+
+Tests: the mod's tests pass. Sessions already running need `/reload-plugins` to pick this up.
+
 ## 1.0.27 (2026-11-29)
 
 - **What happened to a shown memory.** The shown-memory log gains outcome lines beside the showings: `file_touched` when a file the memory names is edited later in a session that was shown it (once per session), `recurred` when the same mistake is written again, and `dismissed` when the memory is acknowledged, deleted or archived through the memory tool. A recall and a detector match were already there as showings. Each showing now carries its place in what was shown (`rank`). Ids and times only, as before.

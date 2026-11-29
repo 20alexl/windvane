@@ -150,7 +150,7 @@ test('writes the mirror from usage; a save never compacts, compact_now does once
   // windvane's own prompt resumes the work after the compaction it started.
   await $.tool.call({ tool: 'mcp__windvane__compact_now' } as never)
   await $.turn.complete(turnEnd())
-  await clock.advance(1_000)
+  await clock.advance(6_000) // past RESUME_GRACE_MS
   expect(compactions).toBe(1)
   expect(prompts.length).toBe(1)
 
@@ -248,6 +248,7 @@ function inBand(
     return { value: { exitCode: brief ? 0 : tool.exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('turn.complete', () => ({ text: '' }))
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
 }
 
 test('compact_now banks, then compacts once when the turn ends', async ($, on) => {
@@ -265,7 +266,7 @@ test('compact_now banks, then compacts once when the turn ends', async ($, on) =
   expect(counters.compactions).toBe(0)
 
   await $.turn.complete(turnEnd())
-  await clock.advance(1_000)
+  await clock.advance(6_000) // past RESUME_GRACE_MS
   // A compaction the plugin starts runs beneath the plugin's own hooks, so
   // compact.ts adds no brief to it; the engine's SessionStart(compact)
   // banner restores the rules and the checkpoint instead (no .briefed
@@ -323,7 +324,7 @@ test('a prompt typed over the running turn was delivered into it: the continue p
   await clock.advance(200)
   await $.prompt.submit({ text: 'that idea needs ironing out', wait: false, origin: { kind: 'composer' }, turnId: 't-running' } as never)
   await $.turn.complete({ ...turnEnd(), durationMs: 5_000 })
-  await clock.advance(1_000)
+  await clock.advance(6_000) // past RESUME_GRACE_MS
   expect(counters.compactions).toBe(1)
   expect(counters.prompts?.length).toBe(2)
   expect(counters.prompts?.[0]).toBe('that idea needs ironing out')
@@ -420,7 +421,7 @@ test('a compaction the engine refuses is asked for again at the next turn end, w
   // The request still stands: the next turn end compacts.
   counters.refuse = false
   await $.turn.complete(turnEnd())
-  await clock.advance(1_000)
+  await clock.advance(6_000) // past RESUME_GRACE_MS
   expect(counters.compactions).toBe(1)
   expect(counters.prompts?.length).toBe(1)
 })
@@ -515,7 +516,7 @@ test('a delivery into the running turn is not the person continuing: the continu
   await $.prompt.submit({ text: 'a message from another session', wait: false, origin: { kind: 'peer' } } as never)
   await clock.advance(2_500)
   await $.turn.complete({ ...turnEnd(), durationMs: 5_000 })
-  await clock.advance(1_000)
+  await clock.advance(6_000) // past RESUME_GRACE_MS
   expect(counters.compactions).toBe(1)
   expect(counters.prompts?.length).toBe(2)
   expect(counters.prompts?.[1]).toContain('Continue from the checkpoint')
@@ -684,4 +685,35 @@ test('early_compaction at a turn cost: the band opens after a turn that cost tha
   await clock.advance(10_000)
   expect(JSON.parse(counters.written?.[`${STORE}/sessions/${SID}.ctx.json`] ?? '{}').early_band).toBe(undefined)
   expect(counters.compactions).toBe(0)
+})
+
+test('Claude Code resumed by itself after the compaction: no resume prompt', async ($, on) => {
+  const counters: Counters = { compactions: 0, statuses: [], briefs: 0 }
+  const clock = mock.clock(on)
+  inBand(on, counters, 100_000)
+
+  await $.session.start(START)
+  await $.tool.call({ tool: 'mcp__windvane__compact_now' } as never)
+  await $.turn.complete(turnEnd())
+  // The engine starts a turn of its own, with no prompt, inside the wait.
+  await clock.advance(1_000)
+  await $.turn.start({ text: '', turnId: 't-resumed' })
+  await clock.advance(6_000)
+  expect(counters.compactions).toBe(1)
+  expect(counters.prompts ?? []).toEqual([])
+})
+
+test('a turn a prompt started after the compaction is not a resume: the prompt still comes', async ($, on) => {
+  const counters: Counters = { compactions: 0, statuses: [], briefs: 0 }
+  const clock = mock.clock(on)
+  inBand(on, counters, 100_000)
+
+  await $.session.start(START)
+  await $.tool.call({ tool: 'mcp__windvane__compact_now' } as never)
+  await $.turn.complete(turnEnd())
+  await clock.advance(1_000)
+  await $.turn.start({ text: 'a message from another session', turnId: 't-peer' })
+  await clock.advance(6_000)
+  expect(counters.prompts?.length).toBe(1)
+  expect(counters.prompts?.[0]).toContain('Continue from the checkpoint')
 })
