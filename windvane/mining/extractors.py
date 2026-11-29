@@ -16,6 +16,7 @@ from typing import Optional
 
 from windvane.mining.jsonl_reader import (
     extract_user_text,
+    is_persons_words,
     extract_assistant_text,
     extract_thinking,
     extract_tool_uses,
@@ -411,7 +412,7 @@ def _build_conversation_flow(messages: list[dict]) -> list[FlowMessage]:
         )
 
         if msg_type == "user":
-            fm.user_text = extract_user_text(msg) or ""
+            fm.user_text = (extract_user_text(msg) or "") if is_persons_words(msg) else ""
 
             # Check toolUseResult for errors
             tr = msg.get("toolUseResult", {})
@@ -1103,10 +1104,15 @@ def run_extraction_pipeline(
                 _merge_part(extractions, part)
 
         if not message_count:
-            # Mark genuinely empty sessions so we don't re-parse their JSONL every run
+            # Mark genuinely empty sessions so we don't re-parse their JSONL
+            # every run. The marker names its session and time, so a reader
+            # of the folder can tell it from a session that was mined.
             extraction_file.write_text(
                 json.dumps(
                     {
+                        "session_id": session_id,
+                        "empty": True,
+                        "extracted_at": time.time(),
                         "message_count": 0,
                         "main_message_count": 0,
                         "scorer_available": scorer_available,
@@ -1336,6 +1342,7 @@ def _feed_to_memory_store(
                     relevance=7,
                     related_files=d.related_files,
                     auto_embed=False,
+                    session_id=extractions.session_id or "",
                 )
 
         # Mistakes with clear error types
@@ -1352,6 +1359,7 @@ def _feed_to_memory_store(
                     relevance=8,
                     related_files=m.related_files,
                     auto_embed=False,
+                    session_id=extractions.session_id or "",
                 )
 
         # User corrections, judged by the function the prompt hook uses on a
@@ -1372,6 +1380,7 @@ def _feed_to_memory_store(
                     source="session_mining",
                     relevance=7,
                     auto_embed=False,
+                    session_id=extractions.session_id or "",
                 )
 
     except Exception:

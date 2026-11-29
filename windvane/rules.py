@@ -288,7 +288,7 @@ class RulesMixin:
         has no detector and one is given, it adopts the detector.
         Returns (added, message)."""
         from windvane.privacy import redact
-        from windvane.store import MemoryEntry
+        from windvane.store import MemoryEntry, _current_session
 
         proj = self.remember_project(project_path)
         full_content = redact(f"{content} (Reason: {reason})" if reason else content)
@@ -312,6 +312,7 @@ class RulesMixin:
             tags=self._extract_tags(full_content) + ["rule"],
             related_files=self._extract_file_refs(full_content),
             detector=dict(detector) if detector else None,
+            session_id=_current_session(),
         )
         proj.entries.append(entry)
         self._update_indexes(proj, entry)

@@ -1309,3 +1309,49 @@ def test_session_vectors_are_kept_at_half_precision(tmp_path: Path):
     after = np.argsort(-search._dot_rows(narrowed, q.astype(np.float32)))[:10]
     assert list(after) == list(before)
     assert search._narrow_shards(shard_dir) == 0  # already narrow
+
+
+def test_an_empty_session_marker_names_its_session_and_time(tmp_path: Path, monkeypatch):
+    """The marker that keeps an empty transcript from being re-read held only
+    counts, so a reader of the folder could not tell which session it was or
+    when it was written."""
+    from windvane.mining import jsonl_reader as jr
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    claude_projects = tmp_path / "claude_projects"
+    jdir = claude_projects / path_to_dir_name(str(project))
+    jdir.mkdir(parents=True)
+    monkeypatch.setattr(jr, "_get_claude_projects_dir", lambda: claude_projects)
+    store = tmp_path / "store"
+    (store / "projects" / "p1").mkdir(parents=True)
+    norm = str(project.resolve()).replace("\\", "/")
+    if len(norm) >= 2 and norm[1] == ":":
+        norm = norm[0].lower() + norm[1:]
+    (store / "manifest.json").write_text(json.dumps({"projects": {norm: {"hash": "p1", "name": "proj"}}}), encoding="utf-8")
+    sid = _sid()
+    (jdir / f"{sid}.jsonl").write_bytes(b'{"type":"summary","summary":"x"}\n')
+    idx = SimpleNamespace(sessions={sid: {"jsonl_file": f"{sid}.jsonl", "user_message_count": 0, "assistant_message_count": 0}})
+    extractors.run_extraction_pipeline(str(project), idx, str(store), min_growth=1)
+    marker = json.loads((store / "projects" / "p1" / "extractions" / f"{sid}.json").read_text(encoding="utf-8"))
+    assert marker["session_id"] == sid and marker["empty"] is True and marker["extracted_at"] > 0
+    assert marker["message_count"] == 0
+
+
+def test_only_the_persons_own_prompts_count_as_their_words():
+    """Claude Code marks a prompt it injected or relayed (another session's
+    message, a plugin's prompt, a task notice); the miner took them all as the
+    person's words, so a relayed report could become a stored preference."""
+    from windvane.mining.jsonl_reader import is_persons_words, slim_message
+
+    def rec(**kw):
+        return {"type": "user", "message": {"content": "use one broker path for both"}, **kw}
+
+    assert is_persons_words(rec())  # an older record, before the marks
+    assert is_persons_words(rec(origin={"kind": "human"}, promptSource="typed"))
+    assert not is_persons_words(rec(isMeta=True, origin={"kind": "peer", "body": "x" * 9000}, promptSource="system"))
+    assert not is_persons_words(rec(origin={"kind": "plugin"}, promptSource="system"))
+    assert not is_persons_words(rec(origin={"kind": "task-notification"}))
+    assert not is_persons_words(rec(isCompactSummary=True))
+    slim = slim_message(rec(isMeta=True, origin={"kind": "peer", "body": "x" * 9000}, promptSource="system"))
+    assert slim["origin"] == {"kind": "peer"} and not is_persons_words(slim)

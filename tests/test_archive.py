@@ -248,7 +248,7 @@ def test_an_acknowledged_mistake_logged_again_stays_in_the_archive(tmp_path):
     assert s.archive_memory(proj, mid)[0]  # what acknowledge_mistake does
     assert s.get_project(proj).entries == []
     norm = s._normalize_path(proj)
-    seen_before = s._archive_projects[norm].entries[0].access_count
+    seen_before = s._archive_projects[norm].entries[0].merge_count
 
     # Logged again by a hook or the miner: a duplicate of the archived row.
     added, msg = s.remember_discovery(proj, text, category="mistake", source="session_mining", relevance=8, auto_embed=False)
@@ -257,7 +257,7 @@ def test_an_acknowledged_mistake_logged_again_stays_in_the_archive(tmp_path):
     s2 = _ms()  # a fresh process reads the same answer from disk
     s2._load_archive()
     rows = s2._archive_projects[norm].entries
-    assert [e.id for e in rows] == [mid] and rows[0].access_count == seen_before + 1
+    assert [e.id for e in rows] == [mid] and rows[0].merge_count == seen_before + 1
 
     # A different mistake is still new.
     added, _ = s.remember_discovery(proj, "MISTAKE: ValueError: the date column is text", category="mistake", auto_embed=False)
@@ -287,3 +287,20 @@ def test_cleanup_keeps_a_short_rule_and_a_short_mistake(tmp_path):
     assert [r["reason"] for r in rep["broken_found"]] == ["Placeholder content (TODO:)"]
     left = {(e.category, e.content) for e in s.get_project(proj).entries}
     assert left == {("rule", "Use pathlib."), ("mistake", "MISTAKE: bad glob")}
+
+
+def test_a_cleanup_merge_counts_a_write_and_does_not_add_up_reads(tmp_path):
+    s = _ms()
+    proj = str(tmp_path / "p")
+    s.remember_discovery(proj, "the alias store is sqlite and lives in store.py today", auto_embed=False)
+    p = s.get_project(proj)
+    from windvane.store import MemoryEntry
+
+    p.entries[0].access_count = 4
+    p.entries.append(MemoryEntry(id="dup1", content="The alias store is SQLite and lives in store.py today",
+                                 category="discovery", access_count=3, merge_count=2))
+    s._dirty_projects.add(p.project_path)
+    s._save()
+    s.cleanup_memories(proj, dry_run=False)
+    (kept,) = s.get_project(proj).entries
+    assert kept.access_count == 4 and kept.merge_count == 3

@@ -31,6 +31,7 @@ from windvane.mining.jsonl_reader import (
     resolve_jsonl_dir,
     iter_messages,
     extract_user_text,
+    is_persons_words,
     extract_assistant_text,
     extract_tool_uses,
     extract_file_edits,
@@ -88,7 +89,7 @@ class SearchResult:
     score: float  # Relevance score (0-1)
     session_id: str = ""
     timestamp: str = ""
-    msg_type: str = ""  # "user" | "assistant" | "subagent" | "tool" | "subagent_tool"
+    msg_type: str = ""  # "user" | "relayed" (a prompt the person did not write) | "assistant" | "subagent" | "tool" | "subagent_tool"
     surrounding: list[str] = field(default_factory=list)  # Context messages
     related_files: list[str] = field(default_factory=list)
 
@@ -469,7 +470,7 @@ def _scan_session_chunks(
                             jsonl_file=jfile,
                             msg_offset=msg_idx,
                             timestamp=ts,
-                            msg_type="user",
+                            msg_type="user" if is_persons_words(msg) else "relayed",
                             preview=user_text[:200],
                         )
                     )

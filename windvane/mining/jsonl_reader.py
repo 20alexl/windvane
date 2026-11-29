@@ -257,6 +257,7 @@ SLIM_RESULT_EDGE_CHARS = 3_000
 SLIM_COMMAND_CHARS = 2_000
 _SLIM_RECORD_KEYS = (
     "uuid", "parentUuid", "logicalParentUuid", "type", "subtype", "isSidechain", "timestamp", "sessionId", "gitBranch", "cwd",
+    "isMeta", "isCompactSummary", "promptSource",
 )
 
 
@@ -312,6 +313,9 @@ def slim_message(msg: dict) -> dict:
     miner read a grown session whole, as dicts, several gigabytes at a time
     (2026-10-09). Slimmed, a record is a few kilobytes at most."""
     out: dict = {k: msg[k] for k in _SLIM_RECORD_KEYS if k in msg}
+    origin = msg.get("origin")
+    if isinstance(origin, dict) and origin.get("kind"):
+        out["origin"] = {"kind": origin["kind"]}  # the relayed body stays out
     # A compaction boundary's link back: the live-branch walk resumes at its
     # logical parent or at the newest of the records it preserved.
     meta = msg.get("compactMetadata")
@@ -371,6 +375,21 @@ def read_tail(jsonl_path: Path, n_messages: int = 50) -> list[dict]:
             buffer_size *= 2
 
     return messages[-n_messages:]
+
+
+def is_persons_words(msg: dict) -> bool:
+    """Whether a user record is something the person wrote. Claude Code
+    marks the rest: text it injects (``isMeta``, a compaction summary), and
+    prompts that came from elsewhere (an ``origin`` other than ``human``:
+    another session, a plugin, a task notification; ``promptSource``
+    ``system``). Records from before those marks count as the person's."""
+    if msg.get("type") != "user" or msg.get("isMeta") or msg.get("isCompactSummary"):
+        return False
+    if msg.get("promptSource") == "system":
+        return False
+    origin = msg.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else None
+    return kind in (None, "human")
 
 
 def extract_user_text(msg: dict) -> Optional[str]:

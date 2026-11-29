@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.27 (2026-11-29)
+
+- **What happened to a shown memory.** The shown-memory log gains outcome lines beside the showings: `file_touched` when a file the memory names is edited later in a session that was shown it (once per session), `recurred` when the same mistake is written again, and `dismissed` when the memory is acknowledged, deleted or archived through the memory tool. A recall and a detector match were already there as showings. Each showing now carries its place in what was shown (`rank`). Ids and times only, as before.
+- **Memories name the session that wrote them.** A new memory records its session's id; the session miner files what it finds under the session it came from.
+- **A memory written again is no longer counted as read.** Writing a duplicate raised the memory's read count, and the cleanup's merge added two memories' read counts together, so a memory the miner kept finding looked often used. Writes and merges now go to a separate `merge_count`; the read count keeps the larger of the two on a merge. Counts written before this release stay as they were.
+- **Only the person's own prompts count as their words.** Claude Code marks prompts it injected or relayed: another session's message, a plugin's prompt, a task notice. The miner took them as the person's words, so a relayed report could become a stored preference, and session search ranked them with the conversation. They are now left out of the miner's corrections and the prompt count, and indexed for search as `relayed`.
+- **The banner's struggles name the right project.** A file outside the working folder was filed under the working folder's project, so the session-start banner listed another project's files under the current project's name. Such a file now belongs to the nearest project above it.
+- **An empty session's marker names its session.** The file that keeps an empty transcript from being read again held only counts; it now carries the session id, the time and `"empty": true`.
+
+Tests: the suite passes on Windows and Linux. Sessions already running need `/reload-plugins` to pick this up.
+
 ## 1.0.26 (2026-11-29)
 
 - **The shown-memory log.** Each time windvane puts a stored memory in front of the model, it writes one line to `shown/<month>.jsonl` in the store. It records where the memory was shown: the session-start banner, a subagent's brief, the pre-edit check, a rule's detector, or a memory tool's answer. Each line holds the memory's id, the session and the time, whether the memory came from a rule, the miner or a capture, and the project; a subagent's brief also carries the Agent call's id, which names the subagent's transcript. It never holds the memory's text. Whether a memory was used is not judged here: the session and the time find the moment in the transcript, so the outcome can be read later and redefined without collecting again. `shown/started` holds the time of the first line. The folder is kept under 64 MB by dropping the oldest month.

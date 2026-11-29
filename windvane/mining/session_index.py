@@ -19,6 +19,7 @@ from windvane.mining.jsonl_reader import (
     iter_messages,
     read_tail,
     extract_user_text,
+    is_persons_words,
     extract_assistant_text,
     extract_tool_uses,
     extract_file_edits,
@@ -130,6 +131,7 @@ def build_index_for_session(
             if (
                 not is_tool_result
                 and text
+                and is_persons_words(msg)
                 and not text.lstrip().startswith(("<command-", "<local-command"))
             ):
                 meta.prompt_count += 1

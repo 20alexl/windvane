@@ -385,6 +385,13 @@ def _compact_now(warm: Warm, args: dict, raw: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _dismissed(memory_id, project_path: str) -> None:
+    """An explicit rejection of a memory, for the shown-memory log."""
+    from windvane import shown
+
+    shown.outcome("dismissed", str(memory_id or "").strip(), project_path)
+
+
 def _memory(warm: Warm, op: str, args: dict, raw: dict) -> str:
     store = warm.store
     project_path = args["project_path"]
@@ -534,6 +541,8 @@ def _memory(warm: Warm, op: str, args: dict, raw: dict) -> str:
 
     if op == "delete":
         ok, msg = store.delete_memory(project_path=project_path, memory_id=args.get("memory_id") or "")
+        if ok:
+            _dismissed(args.get("memory_id"), project_path)
         return Response(status="success" if ok else "needs_clarification", confidence="high", reasoning=msg).to_formatted_string()
 
     if op == "promote":
@@ -544,6 +553,8 @@ def _memory(warm: Warm, op: str, args: dict, raw: dict) -> str:
         memory_id = str(args.get("memory_id") or "").strip()
         if memory_id:
             ok, msg = store.archive_memory(project_path=project_path, memory_id=memory_id)
+            if ok:
+                _dismissed(memory_id, project_path)
             return Response(status="success" if ok else "needs_clarification", confidence="high", reasoning=msg).to_formatted_string()
         result = store.archive_old_memories(project_path=project_path, dry_run=_bool(args.get("dry_run"), True))
         return Response(
@@ -626,6 +637,7 @@ def _memory(warm: Warm, op: str, args: dict, raw: dict) -> str:
             why = store._move_entries_to_archive(proj, [entry])
             if why:
                 raise ToolError(f"Mistake [{mid}] was not acknowledged. Not saved: {why}")
+            _dismissed(mid, project_path)
             return Response(
                 status="success",
                 confidence="high",

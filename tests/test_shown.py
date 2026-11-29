@@ -110,3 +110,53 @@ def test_a_reused_brief_is_logged_from_the_command_line(tmp_path):
     assert shown.main(["brief", "--project", got["project"], "--session", "sess-1", "--call", "toolu_B",
                        "--entries", json.dumps(got["shown"]["rules"])]) == 0
     assert [r["call"] for r in _lines(tmp_path)] == ["toolu_A", "toolu_B"]
+
+
+def test_each_showing_carries_its_rank_and_a_score_when_given(tmp_path):
+    shown.log("context", [{"id": "a", "score": 0.91}, {"id": "b"}], project="/p")
+    rows = _lines(tmp_path)
+    assert [r["rank"] for r in rows] == [1, 2]
+    assert rows[0]["score"] == 0.91 and "score" not in rows[1]
+
+
+def test_an_edit_to_a_file_a_shown_memory_names_is_an_outcome_once(tmp_path):
+    shown.log("pre_edit", [{"id": "m1", "category": "mistake", "related_files": ["src/app.py"]},
+                           {"id": "m2", "category": "mistake", "related_files": ["other.py"]}], project="/p")
+    shown.touched("/p/src/app.py", "/p")
+    shown.touched("/p/src/app.py", "/p")
+    shown.touched("/p/src/app.py", "/p", session="another-session")
+    out = [r for r in _lines(tmp_path) if "outcome" in r]
+    assert [(r["outcome"], r["id"], r["session"]) for r in out] == [("file_touched", "m1", "sess-1")]
+
+
+def test_a_mistake_written_again_recurs_and_is_not_counted_as_a_read(tmp_path):
+    store = MemoryStore()
+    project = str(tmp_path / "p")
+    assert store.remember_discovery(project, "MISTAKE: KeyError in loader.py", category="mistake", auto_embed=False)[0]
+    entry = store.get_project(project).entries[-1]
+    assert entry.session_id == "sess-1" and entry.merge_count == 0
+    reads = entry.access_count
+    added, _ = store.remember_discovery(project, "MISTAKE: KeyError in loader.py", category="mistake", auto_embed=False)
+    assert not added
+    entry = MemoryStore().get_project(project).entries[-1]
+    assert entry.merge_count == 1 and entry.access_count == reads
+    assert [(r["outcome"], r["id"]) for r in _lines(tmp_path) if "outcome" in r] == [("recurred", entry.id)]
+
+
+def test_the_miner_files_a_memory_under_the_session_it_came_from(tmp_path):
+    store = MemoryStore()
+    project = str(tmp_path / "p")
+    store.remember_discovery(project, "DECISION: one broker path", category="decision",
+                             source="session_mining", auto_embed=False, session_id="mined-7")
+    assert store.get_project(project).entries[-1].session_id == "mined-7"
+
+
+def test_a_rejected_memory_is_dismissed(tmp_path):
+    from windvane import tools
+
+    project = str(tmp_path / "p")
+    store = MemoryStore()
+    store.remember_discovery(project, "MISTAKE: wrong path in cfg.py", category="mistake", auto_embed=False)
+    mid = store.get_project(project).entries[-1].id
+    tools._memory(tools.Warm(), "acknowledge_mistake", {"project_path": project, "memory_id": mid}, {})
+    assert [(r["outcome"], r["id"]) for r in _lines(tmp_path) if "outcome" in r] == [("dismissed", mid)]

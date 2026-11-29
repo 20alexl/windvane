@@ -340,8 +340,22 @@ def resolve_project_for_file(file_path: str, workspace_root: str = "") -> str:
     target = Path(file_path).resolve()
 
     # If the file IS the workspace (not inside a sub-project), just use workspace
-    if target == workspace or not str(target).startswith(str(workspace)):
+    if target == workspace:
         return _normalize_path(str(workspace))
+    if not str(target).startswith(str(workspace)):
+        if workspace_root:
+            return _normalize_path(str(workspace))
+        # No root given and the file lies outside the working directory: it
+        # belongs to its own nearest project, never to wherever we run.
+        start = target.parent if target.suffix or target.is_file() else target
+        for current in (start, *start.parents):
+            if any((current / m).exists() for m in _PROJECT_MARKERS):
+                result = worktree_main(str(current)) or _normalize_path(str(current))
+                break
+        else:
+            result = _normalize_path(str(start))
+        _project_dir_cache[file_path] = result
+        return result
 
     # Walk up from file's directory toward workspace root
     current = target.parent if target.is_file() else target

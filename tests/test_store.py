@@ -27,7 +27,7 @@ def _ms(store_dir=None):
 
 ENTRY_KEYS = {
     "content", "category", "created_at", "source", "relevance", "id", "last_accessed",
-    "access_count", "tags", "related_files", "cluster_id", "archived_at", "detector",
+    "access_count", "merge_count", "session_id", "tags", "related_files", "cluster_id", "archived_at", "detector",
 }
 PROJECT_KEYS = {
     "project_name", "summary", "language", "framework", "key_files", "key_directories", "entries",
@@ -107,7 +107,7 @@ def test_remember_dedupes_tags_and_files(tmp_path):
     dup, msg = m.remember_discovery(proj, "Auth tokens are validated in auth/middleware.py", relevance=8, auto_embed=False)
     assert not dup and "Duplicate" in msg
     e = m.get_project(proj).entries[0]
-    assert e.access_count == 2 and e.relevance == 8
+    assert e.merge_count == 1 and e.relevance == 8
     assert "auth" in e.tags and "auth/middleware.py" in e.related_files
     assert m.search_memories(proj, file_path="auth/middleware.py")[0].id == e.id
 

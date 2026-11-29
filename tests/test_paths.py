@@ -20,3 +20,23 @@ def test_a_file_inside_the_engine_package_resolves_to_the_repository():
 
     resolved = resolve_project_for_file(str(REPO / "windvane" / "tools.py"), str(REPO))
     assert resolved == _normalize_path(str(REPO))
+
+
+def test_a_file_outside_the_working_directory_resolves_to_its_own_project(tmp_path, monkeypatch):
+    """With no workspace root the resolver used to answer the working
+    directory for any file outside it, so the session-start banner listed
+    another project's files under the current project's name."""
+    from windvane.paths import _normalize_path, resolve_project_for_file
+
+    here = tmp_path / "here"
+    other = tmp_path / "other" / "game"
+    (here).mkdir()
+    (other / "src").mkdir(parents=True)
+    (other / "package.json").write_bytes(b"{}")
+    (other / "src" / "Fx.luau").write_bytes(b"")
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    (loose / "a.txt").write_bytes(b"")
+    monkeypatch.chdir(here)
+    assert resolve_project_for_file(str(other / "src" / "Fx.luau")) == _normalize_path(str(other))
+    assert resolve_project_for_file(str(loose / "a.txt")) != _normalize_path(str(here))

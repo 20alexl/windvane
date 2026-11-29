@@ -636,7 +636,12 @@ class ArchiveMixin:
             if entry and original:
                 original.tags = list(set(original.tags + entry.tags))
                 original.related_files = list(set(original.related_files + entry.related_files))
-                original.access_count += entry.access_count
+                # Reads are not added up (each copy was read on its own); the
+                # merge itself counts as the same memory written again.
+                original.access_count = max(original.access_count, entry.access_count)
+                original.merge_count += entry.merge_count + 1
+                if not original.session_id:
+                    original.session_id = entry.session_id
                 if entry.relevance > original.relevance:
                     original.relevance = entry.relevance
                     original.content = entry.content

@@ -780,6 +780,9 @@ def _hook_post_edit(project_dir: str) -> None:
 
             # Track files edited (including by subagents -- we want to know)
             record_file_edit(file_path)
+            from windvane import shown as _shown
+
+            _shown.touched(file_path, project_dir, str(data.get("session_id") or ""))
 
             # No per-edit line: the count feeds the loop warning before the
             # next edit; only the pressure nudges ride this hook, and never

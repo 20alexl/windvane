@@ -309,9 +309,9 @@ def get_past_mistakes(project_memory: dict, project_dir: str = "") -> list[dict]
             mistake_text = (
                 content[9:] if content.startswith("MISTAKE: ") else content[8:]
             )
-            mistakes.append({"id": entry_id, "content": mistake_text, "scope": scope, "source": entry.get("source")})
+            mistakes.append({"id": entry_id, "content": mistake_text, "scope": scope, "source": entry.get("source"), "related_files": entry.get("related_files") or []})
         elif category == "mistake":
-            mistakes.append({"id": entry_id, "content": content, "scope": scope, "source": entry.get("source")})
+            mistakes.append({"id": entry_id, "content": content, "scope": scope, "source": entry.get("source"), "related_files": entry.get("related_files") or []})
     if project_dir:
         mistakes.sort(key=lambda m: m["scope"])  # stable: newest first within a scope
 

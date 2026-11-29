@@ -72,6 +72,19 @@ def _known(cls, data: dict) -> dict:
     return {k: v for k, v in data.items() if k in names}
 
 
+def _current_session() -> str:
+    """The running session's id, "" outside one."""
+    from windvane import shown
+
+    return shown._session()
+
+
+def _outcome(entry, kind: str, project: str, session: str = "") -> None:
+    from windvane import shown
+
+    shown.outcome(kind, getattr(entry, "id", ""), project, session)
+
+
 def _floats_or_default(row: dict, *keys: str) -> None:
     """Numbers as numbers: a key that holds anything else is left to its field's default."""
     for key in keys:
@@ -94,7 +107,11 @@ class MemoryEntry:
     relevance: int = 5  # 1-10, higher = more important
     id: str = ""  # unique identifier (set on creation)
     last_accessed: float = field(default_factory=time.time)  # for decay tracking
-    access_count: int = 1  # how often this memory was relevant
+    access_count: int = 1  # how often this memory was read
+    # How often the same memory was written again (a duplicate, or one merged
+    # in by cleanup). Kept apart from access_count, which counts reads.
+    merge_count: int = 0
+    session_id: str = ""  # the session that wrote it; "" when unknown
     tags: list = field(default_factory=list)  # auto-extracted: ["auth", "bootstrap"]
     related_files: list = field(default_factory=list)  # files this memory relates to
     cluster_id: Optional[str] = None  # which cluster this belongs to
@@ -117,6 +134,11 @@ class MemoryEntry:
             d["access_count"] = int(d.get("access_count", 1))
         except (TypeError, ValueError):
             d["access_count"] = 1
+        try:
+            d["merge_count"] = int(d.get("merge_count", 0))
+        except (TypeError, ValueError):
+            d["merge_count"] = 0
+        d["session_id"] = str(d.get("session_id") or "")
         _floats_or_default(d, "created_at", "last_accessed")
         return cls(**d)
 
@@ -837,6 +859,7 @@ class MemoryStore(RulesMixin, ArchiveMixin):
 
         def used(kept: MemoryEntry, other: MemoryEntry) -> MemoryEntry:
             kept.access_count = max(kept.access_count, other.access_count)
+            kept.merge_count = max(kept.merge_count, other.merge_count)
             kept.last_accessed = max(kept.last_accessed, other.last_accessed)
             return kept
 
@@ -1110,23 +1133,27 @@ class MemoryStore(RulesMixin, ArchiveMixin):
         related_files: Optional[list] = None,
         category: str = "discovery",
         auto_embed: bool = True,  # False for bulk inserts, then embed_all_memories
+        session_id: Optional[str] = None,  # None: the running session
     ) -> tuple[bool, str]:
         """Remember something about a project. Returns (added, message)."""
         from windvane.privacy import redact
 
         content = redact(content)
+        sid = _current_session() if session_id is None else session_id
         proj = self.remember_project(project_path)
         duplicate = self._is_duplicate(content, proj.entries)
         if duplicate:
-            duplicate.access_count += 1
-            duplicate.last_accessed = time.time()
+            duplicate.merge_count += 1
+            if category == "mistake":
+                _outcome(duplicate, "recurred", proj.project_path, sid)
+            duplicate.last_accessed = time.time()  # written again: still current
             if relevance > duplicate.relevance:
                 duplicate.relevance = relevance
             self._dirty_projects.add(proj.project_path)
             self._save()
             if proj.project_path in self._dirty_projects:
                 return (False, f"Not saved: {self._save_error}")
-            return (False, f"Duplicate of existing memory (id={duplicate.id}), updated access count")
+            return (False, f"Duplicate of existing memory (id={duplicate.id}), counted as written again")
         if category == "mistake":
             # An acknowledged mistake lives in the archive. The same mistake
             # logged again must not come back as a fresh hot entry and reappear
@@ -1135,8 +1162,8 @@ class MemoryStore(RulesMixin, ArchiveMixin):
             archived = self._archive_projects.get(proj.project_path)
             shelved = self._is_duplicate(content, archived.entries) if archived else None
             if shelved:
-                shelved.access_count += 1
-                shelved.last_accessed = time.time()
+                shelved.merge_count += 1
+                _outcome(shelved, "recurred", proj.project_path, sid)
                 self._save_archive()
                 return (False, f"Duplicate of archived memory (id={shelved.id}), left in the archive")
 
@@ -1150,6 +1177,7 @@ class MemoryStore(RulesMixin, ArchiveMixin):
             relevance=relevance,
             tags=list(set((tags or []) + auto_tags)),
             related_files=list(set((related_files or []) + auto_files)),
+            session_id=sid,
         )
         proj.entries.append(entry)
         self._update_indexes(proj, entry)
