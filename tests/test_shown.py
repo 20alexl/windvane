@@ -31,12 +31,14 @@ def test_a_showing_is_logged_with_ids_and_no_text(tmp_path):
         {"id": "m1", "category": "mistake", "content": "TypeError in x.py", "source": "session_mining"},
         {"id": "d1", "category": "decision", "content": "use one broker path", "source": "manual"},
     ]
-    shown.log("banner", entries, project="E:/proj/app")
+    project = str(tmp_path / "Proj" / "app")
+    shown.log("banner", entries, project=project)
     rows = _lines(tmp_path)
     assert [r["id"] for r in rows] == ["r1", "m1", "d1"]
     assert [r["origin"] for r in rows] == ["rule", "miner", "capture"]
     assert {r["channel"] for r in rows} == {"banner"} and {r["session"] for r in rows} == {"sess-1"}
-    assert all(isinstance(r["t"], float) and r["project"] == "e:/proj/app" for r in rows)
+    want = MemoryStore._normalize_path(project)
+    assert all(isinstance(r["t"], float) and r["project"] == want for r in rows)
     text = json.dumps(rows)
     assert "never push" not in text and "TypeError" not in text and "broker" not in text
 
