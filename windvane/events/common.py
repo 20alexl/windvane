@@ -984,7 +984,7 @@ def _format_restored_context(entry: dict) -> list[str]:
 # ============================================================================
 
 
-def _file_mistakes(project_memory: dict, file_path: str, project_dir: str = "") -> list:
+def _file_mistakes(project_memory: dict, file_path: str, project_dir: str = "", shown: "list | None" = None) -> list:
     """The stored mistakes that name this file (their text). For generic
     names (__init__.py, etc.) a bare filename match is meaningless across
     projects, so the full path must appear in the mistake; otherwise a
@@ -993,6 +993,7 @@ def _file_mistakes(project_memory: dict, file_path: str, project_dir: str = "") 
     ancestor's store pools (the first three are shown). Read-only; shared
     with windvane.brief."""
     out: list = []
+    hits: list = []
     all_mistakes = get_past_mistakes(project_memory, project_dir)
     file_name = Path(file_path).name
     if file_name.lower() in _GENERIC_BASENAMES:
@@ -1000,6 +1001,7 @@ def _file_mistakes(project_memory: dict, file_path: str, project_dir: str = "") 
         for mistake in all_mistakes:
             if needle and needle in mistake["content"].replace("\\", "/").lower():
                 out.append(mistake["content"])
+                hits.append(mistake)
     else:
         file_pattern = re.compile(
             r"(?:^|[\s/\\:])" + re.escape(file_name.lower()) + r"(?:[\s:,.]|$)"
@@ -1007,6 +1009,10 @@ def _file_mistakes(project_memory: dict, file_path: str, project_dir: str = "") 
         for mistake in all_mistakes:
             if file_pattern.search(mistake["content"].lower()):
                 out.append(mistake["content"])
+                hits.append(mistake)
+    if shown is not None:
+        # The lines show the first three (_file_mistake_lines).
+        shown.extend({**m, "category": "mistake"} for m in hits[:3])
     return out
 
 
@@ -1026,6 +1032,7 @@ def get_contextual_memories(
     file_path: str,
     entries: "list[dict] | None" = None,
     exclude: "list[str] | None" = None,
+    shown: "list | None" = None,
 ) -> list[str]:
     """
     Get scored memories relevant to a file context.
@@ -1078,6 +1085,8 @@ def get_contextual_memories(
             except (TypeError, ValueError):
                 days = 0
             out.append(f"{content} ({days}d old)" if days >= 1 else content)
+            if shown is not None:
+                shown.append(m)
         return out
     except Exception:
         return []
@@ -1818,7 +1827,7 @@ def _is_hub(project_dir: str) -> bool:
         return False
 
 
-def _rules_block(work_project: str, project_memory: "dict | None" = None) -> list:
+def _rules_block(work_project: str, project_memory: "dict | None" = None, shown: "list | None" = None) -> list:
     """The banner's rules lines: the top five rules of the session's project
     (CLAUDE.md-covered ones skipped), with ids. Shared with windvane.brief so
     a subagent's brief reads exactly as the banner."""
@@ -1835,6 +1844,8 @@ def _rules_block(work_project: str, project_memory: "dict | None" = None) -> lis
         f"  [{r['id']}]{' [detector]' if r.get('detector') else ''} {_truncate(r['content'], 120)}"
         for r in rules[:5]
     )
+    if shown is not None:
+        shown.extend({**r, "category": "rule"} for r in rules[:5])  # the shown-memory log (windvane.shown)
     if len(rules) > 5:
         out.append(f"  ... and {len(rules) - 5} more (the /windvane pane lists all)")
     return out

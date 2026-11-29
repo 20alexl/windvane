@@ -430,6 +430,9 @@ def _memory(warm: Warm, op: str, args: dict, raw: dict) -> str:
                 data[key] = list(proj[key])[:10]
         if entries:
             data["entries"] = entries
+            from windvane import shown
+
+            shown.log("tool", entries, project=project_path)
         name = proj.get("name") or Path(project_path).name
         reasoning = f"Project memory for {name}: {len(entries)} entries" if proj else f"No memory yet for {name}"
         return Response(status="success", confidence="high", reasoning=reasoning, data=data).to_formatted_string()
@@ -445,6 +448,9 @@ def _memory(warm: Warm, op: str, args: dict, raw: dict) -> str:
         results = store.search_memories(
             project_path=project_path, file_path=file_path, tags=tags, query=query, limit=_int(args.get("limit"), 5)
         )
+        from windvane import shown
+
+        shown.log("tool", results, project=project_path)
         return Response(
             status="success",
             confidence="high",

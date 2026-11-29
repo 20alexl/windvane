@@ -299,7 +299,11 @@ def _hook_session_start(project_dir: str) -> None:
 
         _briefed = _compaction_briefed(source, c._session_id)
         if not _briefed:
-            lines.extend(_rules_block(work_project, project_memory))
+            _banner_rules: list = []
+            lines.extend(_rules_block(work_project, project_memory, shown=_banner_rules))
+            from windvane import shown as _shown
+
+            _shown.log("banner", _banner_rules, project=work_project, session=c._session_id or "")
         if mistakes:
             # Scope 0 names a file under this project; the rest is the pool
             # an ancestor's store lends, shown only when an edit's file

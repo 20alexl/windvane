@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.26 (2026-11-29)
+
+- **The shown-memory log.** Each time windvane puts a stored memory in front of the model, it writes one line to `shown/<month>.jsonl` in the store. It records where the memory was shown: the session-start banner, a subagent's brief, the pre-edit check, a rule's detector, or a memory tool's answer. Each line holds the memory's id, the session and the time, whether the memory came from a rule, the miner or a capture, and the project; a subagent's brief also carries the Agent call's id, which names the subagent's transcript. It never holds the memory's text. Whether a memory was used is not judged here: the session and the time find the moment in the transcript, so the outcome can be read later and redefined without collecting again. `shown/started` holds the time of the first line. The folder is kept under 64 MB by dropping the oldest month.
+
+Tests: the suite passes on Windows and Linux. Sessions already running need `/reload-plugins` to pick this up.
+
 ## 1.0.25 (2026-11-28)
 
 windvane's own upkeep, each defect measured on a long-lived store first.

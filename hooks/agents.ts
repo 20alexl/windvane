@@ -16,7 +16,7 @@
 //
 // register.ts hooks the Agent call and asks briefFor for the rewritten
 // prompt; this module never holds `$`.
-import { BRIEF_TIMEOUT_MS, briefArgv, joinBlocks, parseBrief, type Brief } from './brief'
+import { BRIEF_TIMEOUT_MS, briefArgv, joinBlocks, parseBrief, shownArgv, type Brief, type ShownIds } from './brief'
 import { PLUGIN, engineEnv, type Host } from './engine'
 
 export const BRIEF_TTL_MS = 60_000
@@ -41,7 +41,7 @@ export function filesNamed(text: string): string[] {
   return out
 }
 
-type Cached<T> = { at: number; value: T }
+type Cached<T> = { at: number; value: T; shown: ShownIds; project?: string }
 
 async function runBrief(host: Host, python: string, extra: string[]): Promise<Brief | undefined> {
   const project = await host.cwd()
@@ -58,6 +58,30 @@ async function runBrief(host: Host, python: string, extra: string[]): Promise<Br
   return undefined
 }
 
+// A brief served from the caches still puts its memories in front of a
+// subagent: log them (the engine's shown-memory log). Awaited: the hook's
+// handle on the engine ends when the hook returns. A failure is logged and
+// the call goes on.
+async function logReused(
+  host: Host,
+  python: string,
+  project: string,
+  call: string,
+  withRules: boolean,
+  fileKeys: string[],
+): Promise<void> {
+  const rules = rulesCache.get(project)
+  const entries = [...(withRules ? (rules?.shown ?? []) : []), ...fileKeys.flatMap(k => fileCache.get(k)?.shown ?? [])]
+  if (entries.length === 0) return
+  try {
+    const sid = await host.sessionId()
+    const argv = shownArgv(await host.python(python), rules?.project || project, sid, call, entries)
+    await host.run(argv, { cwd: project, env: engineEnv(host.pluginRoot, await host.store(), sid), timeoutMs: BRIEF_TIMEOUT_MS })
+  } catch (err) {
+    host.log(`${PLUGIN}: agents: shown log failed: ${String(err)}`)
+  }
+}
+
 // Per-load caches; a reload starts them over.
 const rulesCache = new Map<string, Cached<string[]>>()
 const fileCache = new Map<string, Cached<string[]>>()
@@ -65,7 +89,11 @@ const fileCache = new Map<string, Cached<string[]>>()
 // The Agent call's prompt with the brief at its head, or undefined when the
 // call passes through untouched (a fork, a prompt already briefed, an empty
 // brief, no engine).
-export async function briefFor(host: Host, python: string, call: { subagent_type?: string; prompt: string }): Promise<string | undefined> {
+export async function briefFor(
+  host: Host,
+  python: string,
+  call: { subagent_type?: string; prompt: string; tool_use_id?: string },
+): Promise<string | undefined> {
   if (call.subagent_type === 'fork' || call.prompt.includes(OPEN_TAG)) return undefined
 
   const project = await host.cwd()
@@ -75,12 +103,19 @@ export async function briefFor(host: Host, python: string, call: { subagent_type
   const fileKey = (f: string) => `${project}\u0000${f}`
 
   const missing = files.filter(f => !fresh(fileCache.get(fileKey(f))))
+  const callId = call.tool_use_id ?? ''
+  let ran = false
   if (!fresh(rulesCache.get(project)) || missing.length > 0) {
-    const got = await runBrief(host, python, missing.length > 0 ? ['--files', ...missing] : [])
+    const extra = [...(callId ? ['--call', callId] : []), ...(missing.length > 0 ? ['--files', ...missing] : [])]
+    const got = await runBrief(host, python, extra)
     if (!got) return undefined
-    rulesCache.set(project, { at: now, value: got.rules })
-    for (const f of missing) fileCache.set(fileKey(f), { at: now, value: got.files[f] ?? [] })
+    rulesCache.set(project, { at: now, value: got.rules, shown: got.shown.rules, project: got.project })
+    for (const f of missing) fileCache.set(fileKey(f), { at: now, value: got.files[f] ?? [], shown: got.shown.files[f] ?? [] })
+    ran = true
   }
+  // The engine logged what that run carried; log what came from the caches.
+  const cached = files.filter(f => !ran || !missing.includes(f)).map(fileKey)
+  if (!ran || cached.length > 0) await logReused(host, python, project, callId, !ran, cached)
 
   const rules = rulesCache.get(project)?.value ?? []
   const perFile = files.map(f => fileCache.get(fileKey(f))?.value ?? [])

@@ -70,7 +70,9 @@ def _auto_run_pre_edit_check(project_dir: str, file_path: str) -> dict:
     # Check memory for past mistakes
     project_memory = load_project_memory(project_dir)
     file_name = Path(file_path).name
-    results["past_mistakes"] = _file_mistakes(project_memory, file_path, project_dir)
+    shown_mistakes: list = []
+    results["past_mistakes"] = _file_mistakes(project_memory, file_path, project_dir, shown=shown_mistakes)
+    shown_context: list = []
 
     # Check loop detector -- test-aware (not just edit count)
     loop_status = get_loop_status()
@@ -126,6 +128,7 @@ def _auto_run_pre_edit_check(project_dir: str, file_path: str) -> dict:
             file_path,
             entries=project_memory.get("entries", []),
             exclude=results["past_mistakes"],
+            shown=shown_context,
         )
         if contextual_memories:
             results["contextual_memories"] = contextual_memories
@@ -144,6 +147,10 @@ def _auto_run_pre_edit_check(project_dir: str, file_path: str) -> dict:
     _increment_tool_usage(state, "work_pre_edit_check")
     save_state(state)
 
+    from windvane import shown as _shown
+
+    _shown.log("pre_edit", shown_mistakes, project=project_dir)
+    _shown.log("context", shown_context, project=project_dir)
     return results
 
 
@@ -333,8 +340,12 @@ def _hook_pre_read(project_dir: str = "") -> None:
                 lines.append(rc)
         except Exception:
             pass
-        for mem in get_contextual_memories(project_dir, file_path)[:2]:
+        read_shown: list = []
+        for mem in get_contextual_memories(project_dir, file_path, shown=read_shown)[:2]:
             lines.append(f"- {mem}")
+        from windvane import shown as _shown
+
+        _shown.log("context", read_shown[:2], project=project_dir)
 
         result = ""
         if lines:
@@ -401,7 +412,11 @@ def _hook_pre_bash(project_dir: str) -> None:
                     m["verdict"] = "denied"
         if state is not None:
             save_state(state)
+        from windvane import shown as _shown
+
+        _sid = str(data.get("session_id") or "")
         if denied:
+            _shown.log("detector", [{"id": d["rule_id"], "category": "rule"} for d in denied[:1]], project=project_dir, session=_sid)
             emit_deny(_cpl.deny_text(denied))
             return
         if data.get("agent_id"):
@@ -409,6 +424,8 @@ def _hook_pre_bash(project_dir: str) -> None:
 
         _ctx = _rule_context(state or {}, data.get("tool_input")) if new else ""
         result = _cpl.rule_text(new, str(data.get("permission_mode") or ""), _ctx) if new else ""
+        if new:
+            _shown.log("detector", [{"id": h["rule_id"], "category": "rule"} for h in new[:3]], project=project_dir, session=_sid)
         result = _with_pressure(result, project_dir)
         emit_context("PreToolUse", result)
     except Exception:

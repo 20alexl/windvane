@@ -125,3 +125,24 @@ test('the python option names the interpreter; WINDVANE_PYTHON wins over it', { 
   await $.tool.call({ tool: 'Agent', description: 'b', prompt: 'Look at src/b.py.' })
   expect(runs[1]!.argv[0]).toBe('C:/env/python.exe')
 })
+
+test('a brief served from the cache still logs the memories it carried', async ($, on) => {
+  const runs: Run[] = []
+  const prompts: string[] = []
+  const shown = { rules: [{ id: 'r1', category: 'rule', source: null }], files: { 'src/loader.py': [{ id: 'm1', category: 'mistake', source: 'session_mining' }] } }
+  engine(on, () => ({ rules: RULES, files: { 'src/loader.py': MISTAKES }, checkpoint: [], shown, project: 'e:/demo/proj' }), runs, prompts)
+
+  await $.tool.call({ tool: 'Agent', description: 'one', prompt: 'Fix src/loader.py.', tool_use_id: 'toolu_1' } as never)
+  expect(runs.length).toBe(1)
+  // The engine run logs what it carried: the call's id rides along.
+  expect(runs[0]!.argv.join(' ')).toContain('--call toolu_1')
+
+  await $.tool.call({ tool: 'Agent', description: 'two', prompt: 'Review src/loader.py.', tool_use_id: 'toolu_2' } as never)
+  // Served from the cache: no brief run, but one log run with both blocks' ids.
+  expect(runs.length).toBe(2)
+  const argv = runs[1]!.argv
+  expect(argv.slice(1, 4)).toEqual(['-m', 'windvane.shown', 'brief'])
+  expect(argv.join(' ')).toContain('--call toolu_2')
+  const entries = JSON.parse(argv[argv.indexOf('--entries') + 1]!) as { id: string }[]
+  expect(entries.map(e => e.id)).toEqual(['r1', 'm1'])
+})

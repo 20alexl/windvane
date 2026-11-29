@@ -27,9 +27,11 @@ import sys
 from pathlib import Path
 
 
-def build(project: str, session: str = "", files: "list[str] | None" = None, checkpoint: bool = False) -> dict:
+def build(project: str, session: str = "", files: "list[str] | None" = None, checkpoint: bool = False, call: str = "") -> dict:
     """{"rules": [lines], "files": {path: [lines]}, "checkpoint": [lines]}.
-    Paths in ``files`` relative to ``project`` are resolved against it."""
+    Paths in ``files`` relative to ``project`` are resolved against it.
+    The memories it carries go to the shown-memory log, under ``call`` (the
+    Agent call's tool_use id) for a subagent's brief."""
     from windvane.events import common
 
     get_project_dir = common.get_project_dir
@@ -65,7 +67,10 @@ def build(project: str, session: str = "", files: "list[str] | None" = None, che
         restored, skipped = common._banner_checkpoint(project_dir, work_project, source, bool(resume_files), transcript)
         work_project = common._banner_project_from_checkpoint(project_dir, work_project, session, restored)
 
-    out: dict = {"rules": common._rules_block(work_project), "files": {}, "checkpoint": []}
+    shown: list = []
+    out: dict = {"rules": common._rules_block(work_project, shown=shown), "files": {}, "checkpoint": []}
+    ids = lambda es: [{"id": e.get("id"), "category": e.get("category"), "source": e.get("source")} for e in es if e.get("id")]  # noqa: E731
+    shown_ids: dict = {"rules": ids(shown), "files": {}}
 
     seen: set = set()
     for f in files or []:
@@ -79,14 +84,24 @@ def build(project: str, session: str = "", files: "list[str] | None" = None, che
         try:
             owner = get_project_dir(full)
             memory = load_project_memory(owner)
-            mistakes = common._file_mistakes(memory, full, owner)
+            file_shown: list = []
+            mistakes = common._file_mistakes(memory, full, owner, shown=file_shown)
         except Exception:
-            mistakes = []
+            mistakes, file_shown = [], []
         if mistakes:
             out["files"][f] = common._file_mistake_lines(mistakes, f)
+            shown.extend(file_shown)
+            shown_ids["files"][f] = ids(file_shown)
 
     if restored:
         out["checkpoint"] = common._format_restored_full(restored, skipped)
+    from windvane import shown as _shown
+
+    # A compaction brief is the banner again; a subagent's is its own channel.
+    _shown.log("banner" if checkpoint else "brief", shown, project=work_project, session=session, call=call)
+    # The ids it carries, per block, so a caller that reuses a block logs them again.
+    out["shown"] = shown_ids
+    out["project"] = work_project
     return out
 
 
@@ -106,9 +121,10 @@ def main(argv: "list[str] | None" = None) -> int:
     ap.add_argument("--files", nargs="*", default=[], help="files whose past mistakes to include")
     ap.add_argument("--checkpoint", action="store_true", help="add the checkpoint the compaction banner restores")
     ap.add_argument("--json", action="store_true", help="print the blocks as JSON lists of lines")
+    ap.add_argument("--call", default="", help="the Agent call's tool_use id, for the shown-memory log")
     args = ap.parse_args(argv)
     try:
-        brief = build(args.project, args.session, args.files, args.checkpoint)
+        brief = build(args.project, args.session, args.files, args.checkpoint, args.call)
     except Exception as e:  # never a traceback into a subagent's prompt
         print(f"brief failed: {e}", file=sys.stderr)
         return 1
