@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.30 (2026-11-30)
+
+- **Agents launch first time on auto mode.** windvane put its brief (the project's rules and the past mistakes for the files a prompt names) at the head of a subagent's prompt by rewriting the `Agent` call. Auto mode reviews that call before hooks change it, so it refused every first launch ("a hook changed this call's input after auto mode reviewed it"), and the model had to send the call again with the brief copied in. The brief is now written as the subagent starts, after the call's permission check, and the call runs as the model wrote it.
+
+Tests: the mod's tests pass. Sessions already running need `/reload-plugins` to pick this up.
+
 ## 1.0.29 (2026-11-29)
 
 - **CLAUDE.md imports count.** windvane leaves out of the banner, the prompt notes and the agent briefs any rule your CLAUDE.md already states, since that file is in the model's context anyway. It read only the CLAUDE.md files themselves, so a CLAUDE.md that imports its text with `@AGENTS.md` (or any `@path`) covered nothing and every rule was repeated. The imported files now count, read as Claude Code reads them: relative to the importing file, up to five hops, each file once, and never from inside code or an email address.

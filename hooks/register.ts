@@ -623,10 +623,14 @@ export const register: Register = (on, options) => {
     text: await report(hostOf($), ledgerProject || normalizePath(await $.session.cwd())),
   }))
 
-  // The subagents' brief (agents.ts): the Agent call's prompt with the
-  // project's rules and the named files' mistakes at its head.
-  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
-    const prompt = await briefFor(hostOf($), settings.python, e)
+  // The subagents' brief (agents.ts): the subagent's prompt with the
+  // project's rules and the named files' mistakes at its head. Written at the
+  // spawn, after the Agent call's permission check: a rewrite of the call
+  // itself would change what auto mode's classifier reviewed, and the call
+  // would be refused.
+  on('agent.spawn', async ($, e, next) => {
+    const call = { subagent_type: e.fork ? 'fork' : e.subagentType, prompt: e.prompt, tool_use_id: e.tool_use_id }
+    const prompt = await briefFor(hostOf($), settings.python, call)
     if (prompt === undefined) return next(e)
     return next({ ...e, prompt })
   })

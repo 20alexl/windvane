@@ -4,7 +4,7 @@
 // calls inside the cache window costs one engine run.
 //
 // The test's hooks are the engine's bottom: op events answer { value },
-// tool.call answers { result }.
+// agent.spawn answers { model, agentId }.
 import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
@@ -24,9 +24,9 @@ function engine(on: On, answer: () => object, runs: Run[], prompts: string[]) {
     runs.push({ argv: e.argv, cwd: e.init?.cwd, env: e.init?.env })
     return { value: { exitCode: 0, stdout: JSON.stringify(answer()), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
-  on('tool.call', ($, e) => {
-    prompts.push(String((e as unknown as { prompt?: string }).prompt))
-    return { result: { content: [{ type: 'text', text: 'agent done' }] } }
+  on('agent.spawn', ($, e) => {
+    prompts.push(e.prompt)
+    return { model: 'sonnet', agentId: 'agent-1' }
   })
 }
 
@@ -36,7 +36,7 @@ test('the brief heads the subagent prompt, file mistakes included', async ($, on
   engine(on, () => ({ rules: RULES, files: { 'src/loader.py': MISTAKES }, checkpoint: [] }), runs, prompts)
 
   const prompt = 'Fix the cache bug in src/loader.py (see https://example.com/a.py).'
-  await $.tool.call({ tool: 'Agent', description: 'fix cache', prompt })
+  await $.agent.spawn({ description: 'fix cache', prompt })
 
   expect(runs.length).toBe(1)
   expect(runs[0]!.argv.slice(0, 3)).toEqual(['C:/venv/python.exe', '-m', 'windvane.brief'])
@@ -54,14 +54,31 @@ test('the brief heads the subagent prompt, file mistakes included', async ($, on
   expect(sent.endsWith(prompt)).toBe(true)
 
   // A second call inside the window, same file: no second engine run.
-  await $.tool.call({ tool: 'Agent', description: 'again', prompt: 'Review src/loader.py.' })
+  await $.agent.spawn({ description: 'again', prompt: 'Review src/loader.py.' })
   expect(runs.length).toBe(1)
   expect(prompts[1]!).toContain(MISTAKES[1]!)
 
   // A fork inherits the conversation: untouched, no run.
-  await $.tool.call({ tool: 'Agent', description: 'fork', prompt: 'look at src/loader.py', subagent_type: 'fork' })
+  await $.agent.spawn({ description: 'fork', prompt: 'look at src/loader.py', subagentType: 'fork' })
   expect(prompts[2]!).toBe('look at src/loader.py')
   expect(runs.length).toBe(1)
+})
+
+test('the Agent call itself is left as the model wrote it', async ($, on) => {
+  // Auto mode's classifier reviews the call; a rewrite of the call's input
+  // after that review gets the call refused. The brief is written at the spawn.
+  const runs: Run[] = []
+  const prompts: string[] = []
+  engine(on, () => ({ rules: RULES, files: {}, checkpoint: [] }), runs, prompts)
+  const called: string[] = []
+  on('tool.call', ($, e) => {
+    called.push(String((e as unknown as { prompt?: string }).prompt))
+    return { result: { content: [{ type: 'text', text: 'agent done' }] } }
+  })
+
+  await $.tool.call({ tool: 'Agent', description: 'plain', prompt: 'Summarize the README.' })
+  expect(called).toEqual(['Summarize the README.'])
+  expect(runs.length).toBe(0)
 })
 
 test('an empty brief leaves the prompt untouched', async ($, on) => {
@@ -69,7 +86,7 @@ test('an empty brief leaves the prompt untouched', async ($, on) => {
   const prompts: string[] = []
   engine(on, () => ({ rules: [], files: {}, checkpoint: [] }), runs, prompts)
 
-  await $.tool.call({ tool: 'Agent', description: 'plain', prompt: 'Summarize the README.' })
+  await $.agent.spawn({ description: 'plain', prompt: 'Summarize the README.' })
   expect(runs.length).toBe(1)
   expect(runs[0]!.argv).not.toContain('--files') // no file named: rules only
   expect(prompts[0]!).toBe('Summarize the README.')
@@ -90,12 +107,12 @@ test('a failed engine run leaves the prompt untouched', async ($, on) => {
     python = e.argv[0] ?? ''
     return { value: { exitCode: 1, stdout: '', stderr: 'No module named windvane', isStdoutTruncated: false, isStderrTruncated: false } }
   })
-  on('tool.call', ($, e) => {
-    prompts.push(String((e as unknown as { prompt?: string }).prompt))
-    return { result: { content: [{ type: 'text', text: 'ok' }] } }
+  on('agent.spawn', ($, e) => {
+    prompts.push(e.prompt)
+    return { model: 'sonnet', agentId: 'agent-1' }
   })
 
-  await $.tool.call({ tool: 'Agent', description: 'plain', prompt: 'Do the thing.' })
+  await $.agent.spawn({ description: 'plain', prompt: 'Do the thing.' })
   expect(python).toBe('python') // no WINDVANE_PYTHON, no python option: PATH's python
   expect(prompts[0]!).toBe('Do the thing.')
   expect(logged.join('\n')).toContain('No module named windvane')
@@ -113,16 +130,16 @@ test('the python option names the interpreter; WINDVANE_PYTHON wins over it', { 
     runs.push({ argv: e.argv })
     return { value: { exitCode: 0, stdout: JSON.stringify({ rules: [], files: {}, checkpoint: [] }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
-  on('tool.call', ($, e) => {
-    prompts.push(String((e as unknown as { prompt?: string }).prompt))
-    return { result: { content: [{ type: 'text', text: 'ok' }] } }
+  on('agent.spawn', ($, e) => {
+    prompts.push(e.prompt)
+    return { model: 'sonnet', agentId: 'agent-1' }
   })
 
-  await $.tool.call({ tool: 'Agent', description: 'a', prompt: 'One.' })
+  await $.agent.spawn({ description: 'a', prompt: 'One.' })
   expect(runs[0]!.argv[0]).toBe('D:/py/python.exe')
   // A file the cache has not seen runs the engine again.
   envPython = 'C:/env/python.exe'
-  await $.tool.call({ tool: 'Agent', description: 'b', prompt: 'Look at src/b.py.' })
+  await $.agent.spawn({ description: 'b', prompt: 'Look at src/b.py.' })
   expect(runs[1]!.argv[0]).toBe('C:/env/python.exe')
 })
 
@@ -132,12 +149,12 @@ test('a brief served from the cache still logs the memories it carried', async (
   const shown = { rules: [{ id: 'r1', category: 'rule', source: null }], files: { 'src/loader.py': [{ id: 'm1', category: 'mistake', source: 'session_mining' }] } }
   engine(on, () => ({ rules: RULES, files: { 'src/loader.py': MISTAKES }, checkpoint: [], shown, project: 'e:/demo/proj' }), runs, prompts)
 
-  await $.tool.call({ tool: 'Agent', description: 'one', prompt: 'Fix src/loader.py.', tool_use_id: 'toolu_1' } as never)
+  await $.agent.spawn({ description: 'one', prompt: 'Fix src/loader.py.', tool_use_id: 'toolu_1' } as never)
   expect(runs.length).toBe(1)
   // The engine run logs what it carried: the call's id rides along.
   expect(runs[0]!.argv.join(' ')).toContain('--call toolu_1')
 
-  await $.tool.call({ tool: 'Agent', description: 'two', prompt: 'Review src/loader.py.', tool_use_id: 'toolu_2' } as never)
+  await $.agent.spawn({ description: 'two', prompt: 'Review src/loader.py.', tool_use_id: 'toolu_2' } as never)
   // Served from the cache: no brief run, but one log run with both blocks' ids.
   expect(runs.length).toBe(2)
   const argv = runs[1]!.argv
