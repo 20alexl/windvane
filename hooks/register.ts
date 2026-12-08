@@ -38,7 +38,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionMessage, TurnCompleteInput } from 'claude-code'
 
-import { briefFor } from './agents'
+import { briefAtStart, noteAgentCall } from './agents'
 import { BAND_HIDDEN_KEY, drawBand, parseWindvane, textOf } from './band'
 import { bridgeDecision } from './bridge'
 import { compactBrief } from './compact'
@@ -623,16 +623,19 @@ export const register: Register = (on, options) => {
     text: await report(hostOf($), ledgerProject || normalizePath(await $.session.cwd())),
   }))
 
-  // The subagents' brief (agents.ts): the subagent's prompt with the
-  // project's rules and the named files' mistakes at its head. Written at the
-  // spawn, after the Agent call's permission check: a rewrite of the call
-  // itself would change what auto mode's classifier reviewed, and the call
-  // would be refused.
-  on('agent.spawn', async ($, e, next) => {
-    const call = { subagent_type: e.fork ? 'fork' : e.subagentType, prompt: e.prompt, tool_use_id: e.tool_use_id }
-    const prompt = await briefFor(hostOf($), settings.python, call)
-    if (prompt === undefined) return next(e)
-    return next({ ...e, prompt })
+  // The subagents' brief (agents.ts): the project's rules and the named
+  // files' mistakes, handed to the subagent as context with its start. The
+  // Agent call is only read, and passes on as the model wrote it: a changed
+  // call is not what auto mode reviewed, and it would be refused.
+  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
+    noteAgentCall(e)
+    return next(e)
+  })
+  on('classic.SubagentStart', async ($, e, next) => {
+    const brief = await briefAtStart(hostOf($), settings.python, e.agent_type)
+    const out = await next(e)
+    if (brief === undefined) return out
+    return { ...out, additionalContext: [...(out.additionalContext ?? []), brief] }
   })
 
   // The compacted conversation (compact.ts): every trigger but precompute

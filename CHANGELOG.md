@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.31 (2026-12-07)
+
+- **The agent brief arrives as context, and nothing changes the Agent call.** 1.0.30 moved the brief into the subagent's prompt as it started; that still changed the agent being started. The brief (the project's rules and the past mistakes for the files the prompt names) now reaches the subagent as context with its start (`SubagentStart`), and the `Agent` call only has its prompt read. What a permission check or auto mode reviewed is what runs, untouched. The start names only the subagent's type, so the brief follows the oldest launched call of that type not yet started.
+
+Tests: the mod's tests pass. Sessions already running need `/reload-plugins` to pick this up.
+
 ## 1.0.30 (2026-11-30)
 
 - **Agents launch first time on auto mode.** windvane put its brief (the project's rules and the past mistakes for the files a prompt names) at the head of a subagent's prompt by rewriting the `Agent` call. Auto mode reviews that call before hooks change it, so it refused every first launch ("a hook changed this call's input after auto mode reviewed it"), and the model had to send the call again with the brief copied in. The brief is now written as the subagent starts, after the call's permission check, and the call runs as the model wrote it.

@@ -3,8 +3,9 @@
 // A subagent starts from its prompt alone: none of windvane's SessionStart
 // banner, and the pre-edit hook stays silent for it (subagents are skipped
 // to save their context). So the rules it should follow and the mistakes
-// already made on the files it is sent to touch never reach it. This hook
-// rewrites the Agent call's prompt with a header: the project's rules block
+// already made on the files it is sent to touch never reach it. The brief is
+// handed to the subagent as context with its start (SubagentStart); the
+// Agent call itself is never changed. It holds the project's rules block
 // and, for each file the prompt names, the past-mistakes lines, both
 // rendered by the engine (`python -m windvane.brief`) exactly as the banner
 // and the pre-edit hook render them.
@@ -86,9 +87,28 @@ async function logReused(
 const rulesCache = new Map<string, Cached<string[]>>()
 const fileCache = new Map<string, Cached<string[]>>()
 
-// The Agent call's prompt with the brief at its head, or undefined when the
-// call passes through untouched (a fork, a prompt already briefed, an empty
-// brief, no engine).
+// The Agent calls not yet started, oldest first: the subagent's start event
+// names only its type, so the call it belongs to is the oldest pending one of
+// that type. Read from the call, never changed: the call auto mode or a
+// permission rule reviewed is the call that runs.
+const pending: { type: string; prompt: string; id: string }[] = []
+
+export function noteAgentCall(call: { subagent_type?: string; prompt?: string; tool_use_id?: string }): void {
+  pending.push({ type: call.subagent_type || 'general-purpose', prompt: call.prompt ?? '', id: call.tool_use_id ?? '' })
+  if (pending.length > 32) pending.shift()
+}
+
+// The brief for a subagent starting now, as context handed to it with its
+// start, or undefined when it gets none (a fork, an empty brief, no engine).
+export async function briefAtStart(host: Host, python: string, agentType: string): Promise<string | undefined> {
+  const at = pending.findIndex(p => p.type === agentType)
+  const call = at >= 0 ? pending.splice(at, 1)[0]! : { prompt: '', id: '' }
+  return briefFor(host, python, { subagent_type: agentType, prompt: call.prompt, tool_use_id: call.id })
+}
+
+// The brief for one Agent call, wrapped in its tags, or undefined when the
+// subagent gets none (a fork, a prompt already briefed, an empty brief, no
+// engine).
 export async function briefFor(
   host: Host,
   python: string,
@@ -121,5 +141,5 @@ export async function briefFor(
   const perFile = files.map(f => fileCache.get(fileKey(f))?.value ?? [])
   const body = joinBlocks([rules, ...perFile])
   if (!body) return undefined
-  return `${OPEN_TAG}\n${body}\n${CLOSE_TAG}\n\n${call.prompt}`
+  return `${OPEN_TAG}\n${body}\n${CLOSE_TAG}`
 }
