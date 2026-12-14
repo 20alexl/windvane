@@ -9,9 +9,11 @@ ever calls in here.
 """
 
 import json
+import os
 import re
 import sys
 import threading
+import time
 from pathlib import Path
 
 # The encoder discards anything past its max_seq_length (512 tokens for the
@@ -99,8 +101,47 @@ class _ModelHolder:
         self.decision_embs = None
         self.non_decision_embs = None
         self.device_file = device_file
+        self.last_used = time.time()
+        self.unloaded = False
+        self._loading = threading.Lock()
+
+    def touch(self) -> None:
+        self.last_used = time.time()
+
+    def idle_for(self) -> float:
+        return time.time() - self.last_used
+
+    def unload(self) -> bool:
+        """Drop the model after a quiet spell, freeing its memory; the next
+        request loads it again. Runs on the model thread, so no encode is in
+        flight. True when a model was dropped."""
+        if self.model is None or not self.ready.is_set():
+            return False
+
+        def _drop():
+            import gc
+
+            self.model = None
+            self.unloaded = True
+            self.ready.clear()
+            gc.collect()
+            _trim_working_set()
+
+        _on_model_thread(_drop)
+        print("Model unloaded after an idle spell.", file=sys.stderr)
+        return True
+
+    def ensure_loading(self) -> None:
+        """Start a load in the background when an idle unload dropped the
+        model. A first load still in progress, or one that failed, is left
+        alone."""
+        if self.unloaded and self._loading.acquire(blocking=False):
+            self.unloaded = False
+            threading.Thread(target=self.load, daemon=True).start()
 
     def load(self):
+        if not self._loading.locked():
+            self._loading.acquire(blocking=False)
         try:
             (
                 self.model,
@@ -116,7 +157,12 @@ class _ModelHolder:
         except Exception as e:
             print(f"Model load failed: {e}", file=sys.stderr)
         finally:
+            self.last_used = time.time()
             self.ready.set()
+            try:
+                self._loading.release()
+            except RuntimeError:
+                pass
 
     def wait(self, timeout: float = 20.0) -> bool:
         self.ready.wait(timeout)
@@ -142,9 +188,57 @@ def _model_pool():
                 from concurrent.futures import ThreadPoolExecutor
 
                 _MODEL_POOL = ThreadPoolExecutor(
-                    max_workers=1, thread_name_prefix="windvane-model"
+                    max_workers=1, thread_name_prefix="windvane-model", initializer=_background_thread
                 )
     return _MODEL_POOL
+
+
+# Threads the encoder may use. The encoder is background work for the person
+# at the keyboard: left alone, torch takes every core for each batch, and a
+# mining pass then shows as a burst across the whole machine. Two threads
+# keep a pass to a small share. WINDVANE_ENCODER_THREADS overrides.
+ENCODER_THREADS_DEFAULT = 2
+
+
+def encoder_threads() -> int:
+    raw = os.environ.get("WINDVANE_ENCODER_THREADS", "").strip()
+    try:
+        return max(1, int(raw)) if raw else ENCODER_THREADS_DEFAULT
+    except ValueError:
+        return ENCODER_THREADS_DEFAULT
+
+
+def _background_thread() -> None:
+    """The model thread's setup: torch held to encoder_threads(), and the
+    thread itself below normal priority where the platform allows it."""
+    try:
+        import torch
+
+        torch.set_num_threads(encoder_threads())
+    except Exception:
+        pass
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            THREAD_PRIORITY_BELOW_NORMAL = -1
+            k32 = ctypes.windll.kernel32
+            k32.SetThreadPriority(k32.GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL)
+    except Exception:
+        pass
+
+
+def _trim_working_set() -> None:
+    """Hand freed pages back to the system after an unload (Windows keeps
+    them in the process's working set otherwise)."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            k32 = ctypes.windll.kernel32
+            k32.SetProcessWorkingSetSize(k32.GetCurrentProcess(), ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+    except Exception:
+        pass
 
 
 def _on_model_thread(fn, *args, **kwargs):
@@ -166,9 +260,11 @@ def serve_model_request(request: dict, holder: "_ModelHolder") -> bytes:
     # embedding calls each waited out their timeouts against the loading
     # model and the prompt hook ran past its 5 s (2026-10-08). The bulk
     # clients (the miner, search) still wait out the load.
+    holder.touch()
+    holder.ensure_loading()  # after an idle unload, the next request reloads
     if request.get("nowait") and not holder.ready.is_set():
         return b'{"error": "model loading"}\n'
-    if not holder.wait():
+    if not holder.wait(timeout=60.0):
         return b'{"error": "model unavailable"}\n'
     model = holder.model
     decision_embs = holder.decision_embs

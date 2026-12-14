@@ -727,6 +727,8 @@ def serve():
                 if time.time() - last_activity > IDLE_TIMEOUT:
                     print("Idle timeout - shutting down.", file=sys.stderr)
                     break
+            if holder is not None and holder.idle_for() > MODEL_IDLE_SECS:
+                holder.unload()
             if time.time() - last_code_check >= CODE_CHECK_SECS:
                 last_code_check = time.time()
                 if _code_stamp() != code_stamp:
@@ -739,6 +741,22 @@ def serve():
 
 
 CODE_CHECK_SECS = 10.0
+
+
+def _model_idle_secs() -> int:
+    """Seconds with no embedding or scoring request before the daemon drops
+    the encoder to free its memory (the next request loads it again, about
+    20 s). Longer than the live-mining interval, so an active day keeps it.
+    WINDVANE_MODEL_IDLE overrides; 0 keeps the model loaded."""
+    raw = os.environ.get("WINDVANE_MODEL_IDLE", "").strip()
+    try:
+        value = int(raw) if raw else 1200
+    except ValueError:
+        value = 1200
+    return value if value > 0 else 10**12
+
+
+MODEL_IDLE_SECS = _model_idle_secs()
 
 
 def _code_stamp() -> float:

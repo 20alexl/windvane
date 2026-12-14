@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.32 (2026-12-14)
+
+- **windvane takes far less of the machine.** On a busy workspace the daemon had used 4.7 CPU-hours in 17 hours and held 1.1 GB: a live mining pass every five minutes, each spending about 13 s in the semantic encoder on every core it could get. Now:
+  - the encoder uses two threads (`WINDVANE_ENCODER_THREADS`), and its thread and the session miner run below normal priority, so a pass never takes cores from foreground work;
+  - the daemon drops the encoder after 20 minutes with no embedding or scoring request (`WINDVANE_MODEL_IDLE`), freeing its memory; the next request loads it again;
+  - a live mining pass runs every 15 minutes instead of 5 (`live_mine` default 900). The session-end run still mines everything.
+
 ## 1.0.31 (2026-12-07)
 
 - **The agent brief arrives as context, and nothing changes the Agent call.** 1.0.30 moved the brief into the subagent's prompt as it started; that still changed the agent being started. The brief (the project's rules and the past mistakes for the files the prompt names) now reaches the subagent as context with its start (`SubagentStart`), and the `Agent` call only has its prompt read. What a permission check or auto mode reviewed is what runs, untouched. The start names only the subagent's type, so the brief follows the oldest launched call of that type not yet started.

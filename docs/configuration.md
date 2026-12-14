@@ -56,7 +56,7 @@ To print every setting as resolved for a project: `python -m windvane.config <pr
 | `budget_five_hour_pct` | 90 | pressure | Usage percent of the 5-hour window that nudges |
 | `budget_seven_day_pct` | 95 | pressure | Usage percent of the 7-day window that nudges |
 | `budget_pct` | 90 | pressure | Usage percent of any other rate-limit window that nudges |
-| `live_mine` | 300 | turn end | Seconds from the end of one live mining tick to the next at turn end, 0 disables. Values under 60 are raised to 60. A tick re-reads a session it has already mined only once that session has grown by ten messages and by a tenth of the messages mined last time, so a long session is read a bounded number of times; the session-end run takes any growth |
+| `live_mine` | 900 | turn end | Seconds from the end of one live mining tick to the next at turn end, 0 disables. Values under 60 are raised to 60. A tick re-reads a session it has already mined only once that session has grown by ten messages and by a tenth of the messages mined last time, so a long session is read a bounded number of times; the session-end run takes any growth |
 | `run_reports_in_project` | false | run report | Write run reports and goal manifests to `<project>/.windvane/runs/`, to commit them with the project, instead of `projects/<hash>/runs/` in the store |
 | `non_project_dirs` | empty | paths | Comma-separated directory names that are never a project |
 | `git_trace` | empty | repo state | File that logs every git call, for debugging |
@@ -80,6 +80,8 @@ windvane takes the point from Claude Code. In order: the `CLAUDE_CODE_AUTO_COMPA
 | `WINDVANE_COMPLIANCE` | Turns the compliance check on or off. |
 | `WINDVANE_NON_PROJECT_DIRS` | The `non_project_dirs` setting. |
 | `WINDVANE_DAEMON_TIMEOUT` | Seconds of idle before the daemon exits. Default 1800. |
+| `WINDVANE_MODEL_IDLE` | Seconds with no embedding or scoring request before the daemon drops the semantic encoder to free its memory; the next request loads it again (about 20 s). Default 1200; 0 keeps it loaded. |
+| `WINDVANE_ENCODER_THREADS` | Threads the semantic encoder may use. Default 2, so encoding stays a small share of the machine; the encoder's thread and the session miner also run below normal priority. |
 | `WINDVANE_NO_DAEMON` | When set, no daemon is spawned. For benchmarks and one-off runs against a temporary store. |
 | `WINDVANE_HOOK_DEBUG` | When set, the hook client prints diagnostics to stderr. |
 | `WINDVANE_LAST_FILE_PATH` | When set, the pre-read hook writes the last file read to this path, for a status line script. |

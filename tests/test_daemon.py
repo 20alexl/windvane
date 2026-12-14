@@ -57,6 +57,12 @@ class _NoModel:
     def wait(self, timeout: float = 0.0) -> bool:
         return False
 
+    def touch(self) -> None:
+        pass
+
+    def ensure_loading(self) -> None:
+        pass
+
 
 def _listener(ss, holder):
     """A loopback listener whose every connection goes to _handle_client, as
@@ -758,6 +764,52 @@ def test_the_pool_is_transparent_to_callers():
         _on_model_thread(boom)
 
 
+def test_an_idle_model_is_dropped_and_the_next_request_loads_it_again(monkeypatch):
+    """The encoder held ~1.1 GB all day and every batch took every core
+    (2026-12-14). After a quiet spell the daemon drops the model; the next
+    request starts a load and a bulk request waits it out."""
+    from windvane.semantic import encoder
+
+    loads = []
+
+    class Model:
+        device = "cpu"
+
+    def fake_load():
+        loads.append(1)
+        return Model(), [], []
+
+    monkeypatch.setattr(encoder, "_load_model_and_templates", fake_load)
+    holder = encoder._ModelHolder()
+    holder.load()
+    assert holder.model is not None and holder.ready.is_set() and loads == [1]
+
+    holder.last_used -= 3600
+    assert holder.idle_for() >= 3600
+    assert holder.unload() is True
+    assert holder.model is None and not holder.ready.is_set()
+    assert holder.unload() is False  # nothing left to drop
+
+    # A request reloads it: touch resets the idle clock, the load runs in the
+    # background and the bulk path waits for it.
+    holder.touch()
+    holder.ensure_loading()
+    assert holder.wait(timeout=5.0) and loads == [1, 1]
+    assert holder.idle_for() < 5
+    holder.ensure_loading()  # loaded: no second load
+    assert loads == [1, 1]
+
+
+def test_the_encoder_keeps_to_its_thread_cap(monkeypatch):
+    from windvane.semantic import encoder
+
+    assert encoder.encoder_threads() == encoder.ENCODER_THREADS_DEFAULT == 2
+    monkeypatch.setenv("WINDVANE_ENCODER_THREADS", "4")
+    assert encoder.encoder_threads() == 4
+    monkeypatch.setenv("WINDVANE_ENCODER_THREADS", "zero")
+    assert encoder.encoder_threads() == 2
+
+
 def test_no_model_call_bypasses_the_pool():
     """Source guard: the leak comes back the moment one call site slips."""
     from windvane import daemon
@@ -792,6 +844,12 @@ def test_a_hook_path_request_never_waits_on_a_loading_model(ss, monkeypatch):
             self.waited.append(timeout)
             return False
 
+        def touch(self):
+            pass
+
+        def ensure_loading(self):
+            pass
+
     holder = Loading()
     t0 = time.monotonic()
     assert json.loads(encoder.serve_model_request({"text": "let us use redis", "nowait": True}, holder)) == {"error": "model loading"}
@@ -799,12 +857,12 @@ def test_a_hook_path_request_never_waits_on_a_loading_model(ss, monkeypatch):
     assert time.monotonic() - t0 < 0.5 and holder.waited == []
     # Without the flag the request waits out the load, as the miner's batches do.
     assert json.loads(encoder.serve_model_request({"embed_batch": ["x"]}, holder)) == {"error": "model unavailable"}
-    assert holder.waited == [20.0]
+    assert holder.waited == [60.0]
     # Once the model is there the flag changes nothing.
     ready = Loading()
     ready.ready.set()
     assert json.loads(encoder.serve_model_request({"embed": "x", "nowait": True}, ready)) == {"error": "model unavailable"}
-    assert ready.waited == [20.0]
+    assert ready.waited == [60.0]
 
     # The two hook-path clients send the flag; the batch client does not.
     sent = []
@@ -859,6 +917,12 @@ def test_a_model_request_is_answered_on_the_pinned_thread():
 
         def wait(self, timeout=20.0):
             return True
+
+        def touch(self):
+            pass
+
+        def ensure_loading(self):
+            pass
 
     out = json.loads(encoder.serve_model_request({"embed": "x" * 5000}, Holder()))
     assert out == {"embedding": [2000.0, 1.0]}  # capped at MAX_ENCODE_CHARS

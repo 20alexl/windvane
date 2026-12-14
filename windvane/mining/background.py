@@ -254,9 +254,13 @@ def start_mining_background(
             "stderr": subprocess.DEVNULL,
             "cwd": str(ENGINE_DIR),
         }
+        # The miner is background work: below-normal priority, so a pass
+        # never takes cores from what the person is running. On Unix the
+        # child lowers itself (the __main__ block).
         if platform.system() == "Windows":
             CREATE_NO_WINDOW = 0x08000000
-            kwargs["creationflags"] = CREATE_NO_WINDOW
+            BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+            kwargs["creationflags"] = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
         else:
             kwargs["start_new_session"] = True
 
@@ -670,4 +674,9 @@ if __name__ == "__main__":
     parser.add_argument("--storage", default="~/.windvane", help="Storage dir")
     args = parser.parse_args()
 
+    if hasattr(os, "nice"):
+        try:
+            os.nice(10)  # background work (Windows sets the class at spawn)
+        except OSError:
+            pass
     run_mining(args.project, args.mode, args.storage)
