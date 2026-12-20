@@ -25,6 +25,7 @@ _EVENTS = {
     "PostToolUse": "codex_post_tool_json",
     "PostModelRequest": "codex_post_model_json",
     "PreToolUse": "codex_pre_tool_json",
+    "PermissionRequest": "codex_permission_json",
 }
 _TOOL_EVENTS = {"PreToolUse", "PostToolUse"}
 _CONTEXT = {"SessionStart", "UserPromptSubmit", "SubagentStart"} | _TOOL_EVENTS
@@ -47,10 +48,12 @@ def _payload(event: str, data: dict) -> dict:
 
         return tool_payload(event, data)
     payload = {"session_id": session_key(data["session_id"])}
-    if event in ("UserPromptSubmit", "Stop", "PreCompact", "PostModelRequest") and data.get("transcript_path"):
+    if event in ("UserPromptSubmit", "Stop", "PreCompact", "PostModelRequest", "SessionEnd") and data.get("transcript_path"):
         # Rollouts can appear after startup or change on a resumed branch.
         payload["codex_transcript_path"] = _field(data, "transcript_path")
-    if event == "PostModelRequest":
+    if event == "PermissionRequest":
+        payload.update(turn_id=_field(data, "turn_id")[:256], tool_use_id=_field(data, "tool_use_id")[:256])
+    elif event == "PostModelRequest":
         from windvane.codex.usage import sample_payload
 
         payload["sample"] = sample_payload(data)

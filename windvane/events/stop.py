@@ -444,6 +444,8 @@ def _hook_session_end(project_dir: str) -> None:
 
             _run_v = state.get("run")
             _run: dict = _run_v if isinstance(_run_v, dict) else {}
+            if c.is_codex() and data and data.get("codex_transcript_path"):
+                _run["codex_transcript_path"] = data["codex_transcript_path"]
             _run["end_reason"] = str(reason)
             state["run"] = _run
             # A verdict that landed after the last Stop closes the goal run
@@ -451,12 +453,14 @@ def _hook_session_end(project_dir: str) -> None:
             _goal_bracket(state, data if isinstance(data, dict) else {}, project_dir, turn=False)
             state["last_session_end"] = time.time()
             save_state(state)
-            if _rr.substantial(state):
-                _rr.write_report(
-                    c._session_id,
-                    session_project(project_dir, state),
-                    state,
-                )
+            if c.is_codex():
+                from windvane.codex.evidence import observations
+
+                observed = observations(c._session_id, project_dir, state)
+                if _rr.substantial(state) or observed["last_goal"] or observed["recent_tool_failures"]:
+                    _rr.write_report(c._session_id, session_project(project_dir, state), state, observed=observed)
+            elif _rr.substantial(state):
+                _rr.write_report(c._session_id, session_project(project_dir, state), state)
         except Exception:
             pass
 

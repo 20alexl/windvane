@@ -85,6 +85,7 @@ EVENTS = {
     "codex_post_tool_json": ("codex_tools", "post_tool"),
     "codex_post_model_json": ("codex_tools", "post_model"),
     "codex_pre_tool_json": ("codex_tools", "pre_tool"),
+    "codex_permission_json": ("codex_tools", "permission_wait"),
 }
 
 

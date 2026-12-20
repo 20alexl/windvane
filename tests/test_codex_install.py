@@ -173,12 +173,12 @@ def test_codex_round_trip(project):
         assert "saved in Codex" in fresh and task_id in fresh and prompt in fresh
 
 
-def test_registration_and_manual_fallback_use_the_same_ten_events(project):
+def test_registration_and_manual_fallback_use_the_same_events(project):
     manifest = json.loads((ROOT / ".codex-plugin/plugin.json").read_bytes())
     assert manifest["hooks"] == "./codex/hooks.json"
     hooks = json.loads((ROOT / manifest["hooks"]).read_bytes())["hooks"]
     expected = {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd",
-                "PreCompact", "PostCompact", "SubagentStart", "PostModelRequest"}
+                "PreCompact", "PostCompact", "SubagentStart", "PostModelRequest", "PermissionRequest"}
     assert set(hooks) == expected
     proc = subprocess.run([sys.executable, "-m", "windvane.codex.package", "--manual"],
                           cwd=ROOT, check=True, capture_output=True, timeout=10)

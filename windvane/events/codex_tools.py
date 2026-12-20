@@ -8,6 +8,27 @@ from windvane import atomic, events
 from windvane.events import common as c
 
 
+def permission_wait(project_dir: str) -> None:
+    """Abstain unconditionally. Only explicit autonomy enables passive notices."""
+    from windvane import alerts, config
+
+    data = c.read_payload()
+    if not data or not data.get("turn_id") or not config.knob("autonomy", project_dir):
+        return
+    with atomic.locked(c.get_state_file(), wait=0):
+        state = c.load_state()
+        facts = state.setdefault("codex", {})
+        seen = facts.setdefault("permission_notices", [])
+        key = [data["turn_id"], data.get("tool_use_id") or ""]
+        if key in seen:
+            return
+        seen.append(key)
+        del seen[:-32]
+        alerts.enqueue(f"Codex run {c._session_id[:8]} is waiting for approval.", project_dir,
+                       kind="needs_input", state=state)
+        c.save_state(state)
+
+
 def _run(event: str, payload: dict) -> str:
     """Translate the engine's event-specific output back into one Codex reply."""
     sid, stdin = c._session_id, c._stdin_cache

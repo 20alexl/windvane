@@ -55,13 +55,14 @@ The block starts the server with `python -m windvane.codex.mcp` on Windows or `p
 
 ## What runs
 
-The plugin explicitly selects `./codex/hooks.json`. The manual block registers the same ten events. Keep just one windvane command per event. Other hook providers can run alongside it.
+The plugin explicitly selects `./codex/hooks.json`. The manual block registers the same eleven events. Keep just one windvane command per event. Other hook providers can run alongside it.
 
 | Event | What windvane does |
 |---|---|
 | `SessionStart` | Binds the project and shows rules, an available checkpoint and verified recent activity. |
 | `UserPromptSubmit` | Records distinct prompts and steers, and supplies relevant reminders. |
 | `PreToolUse` | Checks rules and edit targets and offers context for identifiable reads. A matching rule can deny an unattended call. |
+| `PermissionRequest` | In explicit autonomy mode, records a passive approval reminder and uses the configured alert command if present. Only the person can answer the request. |
 | `PostModelRequest` | Records the latest completed main-thread sample for context reminders. |
 | `PostToolUse` | Records supported tool outcomes, including shell commands, patches and MCP calls. |
 | `Stop` | Records the latest reply, counts the turn once and keeps the project for the next turn. |
@@ -81,6 +82,12 @@ Windvane requests a background refresh at startup and at turn boundaries. The sh
 For a Python patch, the local code index can identify callers and flag imports that appear to be missing. The import check requires a parseable addition or an update with a unique match for each hunk. A move, repeated target or ambiguous change can still receive rule checks. The first explicit read of a local file can show symbols and relevant memories. Windvane also recognizes simple single-file `cat` and `Get-Content` commands. It skips pipelines, wildcards and shell expressions.
 
 When a child starts, it gets the parent's rules and checkpoint. If the parent's session file uniquely links the child to a spawn call, the brief can include past mistakes for files named in that request. Otherwise it stays general.
+
+## Goals and failures
+
+In both clients, a run report can show the last goal update recorded in the current session file. Clearing a goal can leave the previous update in that file. A revert can replace the file. Even an “active” entry describes a past observation. It never enables autonomy, starts a turn counter or causes a halt.
+
+Reports count confirmed failures among the last 100 tool calls. A model request can fail and retry. Even a failed turn can leave a completion record. Windvane cannot reliably identify final model failures from these hooks. Approval reminders carry no command text and never answer the approval prompt. Without a request ID, windvane sends at most one reminder per turn.
 
 ## Context reminders
 

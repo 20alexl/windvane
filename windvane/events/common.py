@@ -1810,6 +1810,8 @@ def _goal_bracket(state: dict, data: dict, project_dir: str, turn: bool) -> None
     the transcript's goal at Stop (turn=True), UserPromptSubmit and
     SessionEnd. A start writes the manifest; an end sends one alert and
     writes the run report. Saves the state when anything changed."""
+    if is_codex():
+        return  # A recorded Codex goal cannot prove the current live state.
     try:
         from windvane import goal as _ar
 
