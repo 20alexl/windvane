@@ -2,11 +2,15 @@
 
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 from pathlib import Path
+import re
 
+from windvane import atomic
 from windvane.codex.rollout import metadata, read_rollout
 from windvane.codex.session import session_key
+from windvane.config import store_dir
 from windvane.privacy import redact
 
 
@@ -22,7 +26,6 @@ class Source:
     revision: str
     size: int
     modified: int
-    branch: str
 
 
 def _revision(relative: str, stat: os.stat_result) -> str:
@@ -43,9 +46,49 @@ def _local(root: Path, relative: str) -> Path | None:
     return None
 
 
-def discover(project: str) -> dict[str, Source]:
+def _directory_key(path: Path) -> str:
+    return hashlib.sha256(os.fsencode(os.path.normcase(path))).hexdigest()
+
+
+def _ownership(path: Path) -> tuple[list[str], bool]:
+    """Persist only the thread key and hashes of possible project roots.
+    Branches and other header contents stay out of the shared discovery cache."""
+    with path.open("rb") as stream:
+        header = metadata(stream, None, None)
+    if not header:
+        return [], True
+    recorded = Path(header["cwd"])
+    cwd = recorded.resolve()
+    # A junction can change target without touching the rollout.
+    owners = [_directory_key(p) for p in (cwd, *cwd.parents)]
+    return [session_key(header["id"]), *owners], recorded == cwd
+
+
+def _valid_entry(entry) -> bool:
+    if not isinstance(entry, list):
+        return False
+    if not entry:
+        return True  # An excluded session, e.g. a review.
+    return (len(entry) > 1 and isinstance(entry[0], str) and bool(re.fullmatch(r"[0-9a-f]{32}-codex", entry[0]))
+            and all(isinstance(k, str) and re.fullmatch(r"[0-9a-f]{64}", k) for k in entry[1:]))
+
+
+def discover(project: str, storage: Path | None = None) -> dict[str, Source]:
     """Pick one live file per thread, never concatenate copies or fork histories."""
     root = _sessions()
+    if not root.is_dir():
+        return {}
+    # Each mining pass can run in a new process. Share ownership hints across
+    # projects but revalidate the actual header before consuming any messages.
+    cache = (storage or store_dir()) / "codex_rollouts.json"
+    try:
+        previous = json.loads(cache.read_bytes())
+        if not isinstance(previous, dict):
+            previous = {}
+    except (OSError, ValueError, RecursionError):
+        previous = {}
+    entries = {}
+    owner = _directory_key(Path(project).resolve())
     found: dict[str, Source] = {}
     for pattern in ("rollout-*.jsonl", "????/??/??/rollout-*.jsonl"):
         for candidate in root.glob(pattern):
@@ -57,20 +100,27 @@ def discover(project: str) -> dict[str, Source]:
                 # Windows can report different ctimes on the handle and the path.
                 # Use path.stat for both discovery and subsequent revision checks.
                 info = path.stat()
-                with path.open("rb") as stream:
-                    header = metadata(stream, None, Path(project))
-                if not header:
+                key = _revision(str(path.absolute()), info)
+                entry = previous.get(key)
+                cacheable = True
+                if not _valid_entry(entry):
+                    entry, cacheable = _ownership(path)
+                if cacheable:
+                    entries[key] = entry
+                if not entry or owner not in entry:
                     continue
-                sid = session_key(header["id"])
-                git = header.get("git")
-                branch = git.get("branch") if isinstance(git, dict) else None
-                source = Source(sid, relative, _revision(relative, info), info.st_size, info.st_mtime_ns,
-                                redact(branch)[:256] if isinstance(branch, str) else "")
+                sid = entry[0]
+                source = Source(sid, relative, _revision(relative, info), info.st_size, info.st_mtime_ns)
                 old = found.get(sid)
                 if not old or (source.modified, relative) > (old.modified, old.jsonl_file):
                     found[sid] = source
             except (OSError, RuntimeError, ValueError, TypeError):
                 continue
+    if entries != previous:
+        try:
+            atomic.write_json(cache, entries)
+        except OSError:
+            pass  # A read-only cache costs another header pass.
     return found
 
 

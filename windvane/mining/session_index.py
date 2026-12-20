@@ -8,6 +8,7 @@ individually because a newly appended record can rewind an earlier turn.
 Storage: ~/.windvane/projects/<hash>/session_index.json
 """
 
+from copy import copy
 import json
 import time
 from dataclasses import dataclass, field, asdict
@@ -208,8 +209,23 @@ class SessionIndex:
     def __init__(self, index_path: Path):
         self._path = index_path
         self._data: dict = {"version": self.VERSION, "sessions": {}}
+        self._unfiltered: dict[str, dict] | None = None
         self._dirty = False
         self._load()
+
+    def view(self, exclude=()) -> "SessionIndex":
+        """Copy the session mapping. A filtered reader may later save an update,
+        so retain the excluded rows separately for that write."""
+        result = copy(self)
+        visible = self.sessions.copy()
+        if self._unfiltered is not None or exclude:
+            # Retain the original ordering as well. It breaks ties between
+            # equal-scoring hits and is part of the postings cache key.
+            result._unfiltered = (self._unfiltered or {}) | visible
+        for sid in exclude:
+            visible.pop(sid)
+        result._data = dict(self._data, sessions=visible)
+        return result
 
     def _load(self):
         """Load index from disk."""
@@ -225,7 +241,10 @@ class SessionIndex:
             return
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
+        data = self._data
+        if self._unfiltered is not None:
+            data = dict(data, sessions=self._unfiltered | self.sessions)
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
         tmp.replace(self._path)
         self._dirty = False
 
@@ -272,6 +291,8 @@ class SessionIndex:
 
     def drop_session(self, sid: str) -> None:
         if self.sessions.pop(sid, None) is not None:
+            if self._unfiltered is not None:
+                self._unfiltered.pop(sid, None)
             self._dirty = True
 
     def get_by_jsonl_file(self, jsonl_name: str) -> Optional[dict]:
@@ -509,7 +530,7 @@ def _index_codex(index: SessionIndex, project: str, sources: dict) -> None:
         if not rollout:
             index.drop_session(sid)
             continue
-        meta = SessionMeta(session_id=sid, jsonl_file=source.jsonl_file, git_branch=source.branch,
+        meta = SessionMeta(session_id=sid, jsonl_file=source.jsonl_file, git_branch=rollout.meta.get("branch", ""),
                            processed_offset=rollout.offset, file_size_bytes=source.size)
         _summarize(meta, rollout.rows, codex=True)
         write_codex_previews(index._path.parent, ref, rollout.rows)
@@ -529,13 +550,17 @@ def build_project_index(
     Returns the updated index, or None if no sessions found.
     """
     from windvane.mining.jsonl_reader import resolve_jsonl_dir
-    from windvane.mining.sources import discover
 
     jsonl_dir = resolve_jsonl_dir(project_path)
-    sources = discover(project_path)
 
     # Get windvane project dir from manifest
     storage = Path(windvane_storage_dir).expanduser() if windvane_storage_dir else store_dir()
+    try:
+        from windvane.mining.sources import discover
+
+        sources = discover(project_path, storage)
+    except Exception:
+        sources = None  # An unavailable home is different from an empty one.
     manifest_path = storage / "manifest.json"
     if not manifest_path.exists() and not sources:
         return None
@@ -580,8 +605,20 @@ def build_project_index(
                 meta = merge_session_meta(existing, meta)
         index.update_session(meta)
 
-    _index_codex(index, project_path, sources)
+    # Isolate both a failed discovery and a partially written preview batch.
+    # Keep previous Codex rows on disk for retry but omit them from this pass.
+    codex_ids = {sid for sid, meta in index.sessions.items() if meta.get("source") == "codex"}
+    if sources is not None and (sources or codex_ids):
+        pending = index.view()
+        try:
+            _index_codex(pending, project_path, sources)
+        except Exception:
+            sources = None
+        else:
+            index = pending
     index.save()
+    if sources is None:
+        return index.view(codex_ids) if jsonl_dir else None
     return index if jsonl_dir or (sources and index.sessions) else None
 
 
@@ -624,9 +661,10 @@ def resolve_project_index(
         if idx and idx.get_session_count() > 0:
             from windvane.mining.sources import belongs
 
-            for sid, meta in list(idx.sessions.items()):
-                if meta.get("source") == "codex" and not belongs(meta, project_path):
-                    del idx.sessions[sid]
+            excluded = {sid for sid, meta in idx.sessions.items()
+                        if meta.get("source") == "codex" and not belongs(meta, project_path)}
+            if excluded:
+                idx = idx.view(excluded)
             if idx.sessions:
                 return idx
             if current == norm_path:

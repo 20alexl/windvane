@@ -35,8 +35,8 @@ def _review(source) -> bool:
     return source == "review"
 
 
-def metadata(stream: BinaryIO, session_id: str | None, project: Path) -> dict:
-    """Discovery can learn the key from a header. All subsequent reads bind it."""
+def metadata(stream: BinaryIO, session_id: str | None, project: Path | None) -> dict:
+    """Discovery can learn the thread and cwd. Subsequent reads bind both."""
     header = stream.readline(_HEADER_BYTES)
     if not header.endswith(b"\n"):
         return {}
@@ -52,7 +52,7 @@ def metadata(stream: BinaryIO, session_id: str | None, project: Path) -> dict:
     if _review(meta.get("source")) or _review(meta.get("thread_source")):
         return {}
     cwd = Path(meta.get("cwd"))
-    if not cwd.is_absolute() or not cwd.resolve().is_relative_to(project.resolve()):
+    if not cwd.is_absolute() or (project is not None and not cwd.resolve().is_relative_to(project.resolve())):
         return {}
     return meta
 
@@ -171,6 +171,11 @@ def read_rollout(path: str, session_id: str, project_dir: str, *, limit: int = T
             result = Rollout(valid=True, incomplete=forked, identity=(info.st_dev, info.st_ino))
             result.meta = {key: meta[key] for key in ("id", "cwd", "cli_version") if isinstance(meta.get(key), str)}
             if project_turn:
+                from windvane.privacy import redact
+
+                git = meta.get("git")
+                if isinstance(git, dict) and isinstance(git.get("branch"), str):
+                    result.meta["branch"] = redact(git["branch"])[:256]
                 _records(_history(stream, info.st_size, result), result, project_turn)
             else:
                 _records(_tail(stream, info.st_size, limit, result), result)

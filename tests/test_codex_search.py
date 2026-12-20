@@ -92,6 +92,40 @@ def test_replaced_rollout_invalidates_cached_hits_before_and_after_reindex(proje
     assert len(search.search_sessions(str(root), "replacement", **opts)) == 1
 
 
+def test_metadata_saves_reuse_postings_but_real_search_changes_refresh_them(project):
+    root, sessions, opts = project
+    _rollout(sessions, root, "one", _row("event_msg", type="user_message", message="Original checksum"))
+    index = session_index.build_project_index(str(root), **opts)
+    vectors = index._path.with_name("session_embeddings_index.json")
+    chunk = {"session_id": "existing", "preview": "Claude parser", "msg_type": "user"}
+    vectors.write_bytes(json.dumps({"chunks": [chunk]}).encode())
+
+    def load():
+        return search._load_index(vectors, index._path, str(root))
+
+    first = load()
+    assert {"original", "parser"} <= first.postings.keys()
+    index.update_session(session_index.SessionMeta(session_id="existing", summary="Only metadata changed"))
+    index.save()
+    assert load().postings is first.postings
+
+    _rollout(sessions, root, "one", _row("event_msg", type="user_message", message="Replacement checksum"))
+    session_index.build_project_index(str(root), **opts)
+    second = load()
+    assert "replacement" in second.postings and "original" not in second.postings
+    vectors.write_bytes(json.dumps({"chunks": [dict(chunk, preview="Updated reader")]}).encode())
+    assert "reader" in load().postings and "parser" not in load().postings
+
+    (sessions / "rollout-one.jsonl").rename(sessions / "archived")
+    session_index.build_project_index(str(root), **opts)
+    assert "replacement" not in load().postings
+    empty = load()
+    current = session_index.SessionIndex(index._path)
+    current.update_session(session_index.SessionMeta(session_id="existing", prompt_count=9))
+    current.save()
+    assert load().postings is empty.postings
+
+
 def test_mixed_index_uses_claude_previews_and_only_current_codex_rows(project, tmp_path):
     root, sessions, opts = project
     _rollout(sessions, root, "one", _row("event_msg", type="user_message", message="New checksum"))

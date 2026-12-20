@@ -381,8 +381,8 @@ def _stamp(path: Optional[Path]):
 
 
 def _load_index(idx_path: Path, session_path: Optional[Path], project_path: str) -> LoadedIndex:
-    """Cache the postings until either index is rewritten. Codex sessions
-    are validated against the requested project even on an inherited index."""
+    """Reuse postings while the vectors and Codex preview sources agree.
+    A session metadata save alone changes neither searchable input."""
     from array import array
     from windvane.checkpoints import session_host
     from windvane.mining.session_index import SessionIndex
@@ -391,6 +391,16 @@ def _load_index(idx_path: Path, session_path: Optional[Path], project_path: str)
     key = idx_path, _normalize_path(project_path), os.environ.get("CODEX_HOME")
     hit = _INDEX_CACHE.get(key)
     if hit and hit[0] == stamp:
+        return hit[1]
+    # The metadata file is small beside the vector index. Only a change to
+    # the ordered Codex inputs requires rebuilding postings for both hosts.
+    sessions = SessionIndex(session_path).sessions if session_path else {}
+    sources = {sid: meta for sid, meta in sessions.items()
+               if meta.get("source") == "codex" and meta.get("session_id") == sid}
+    revisions = tuple((session_path, sid, meta.get("jsonl_file"), meta.get("revision"))
+                      for sid, meta in sources.items())
+    if hit and hit[0][0] == stamp[0] and hit[2] == revisions:
+        _INDEX_CACHE[key] = (stamp, hit[1], revisions)
         return hit[1]
     idx_data = json.loads(idx_path.read_text(encoding="utf-8")) if stamp[0] else {}
     chunks: list = []
@@ -412,9 +422,7 @@ def _load_index(idx_path: Path, session_path: Optional[Path], project_path: str)
     codex = {}
     if session_path:
         start = len(chunks)
-        for sid, meta in SessionIndex(session_path).sessions.items():
-            if meta.get("source") != "codex" or meta.get("session_id") != sid:
-                continue
+        for sid, meta in sources.items():
             rows = _codex_previews(session_path.parent, meta, project_path)
             if rows:
                 codex[sid] = meta
@@ -438,9 +446,9 @@ def _load_index(idx_path: Path, session_path: Optional[Path], project_path: str)
         postings=postings,
         codex=codex,
     )
-    if len(_INDEX_CACHE) >= _INDEX_CACHE_MAX:
+    if not hit and len(_INDEX_CACHE) >= _INDEX_CACHE_MAX:
         _INDEX_CACHE.pop(next(iter(_INDEX_CACHE)))
-    _INDEX_CACHE[key] = (stamp, loaded)
+    _INDEX_CACHE[key] = (stamp, loaded, revisions)
     return loaded
 
 

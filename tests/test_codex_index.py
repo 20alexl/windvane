@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -152,3 +153,158 @@ def test_history_releases_raw_turns_before_decoding_the_next_and_can_still_rewin
     assert index.get_total_messages() == 10
     assert index.get_session(session_key("main"))["last_user_message"] == "New direction"
     assert max(sizes) <= 4
+
+
+@pytest.mark.parametrize("failure", ["no-home", "preview-write"])
+def test_codex_failure_still_persists_the_latest_claude_counts(project, monkeypatch, failure):
+    from windvane.mining import search
+    from windvane.mining.session_index import SessionIndex
+    from windvane.store import MemoryStore
+
+    folder = MemoryStore(storage_dir=os.environ["WINDVANE_DIR"]).register_project(str(project))
+    directory = project.parent / "transcripts"
+    directory.mkdir()
+    monkeypatch.setattr(reader, "resolve_jsonl_dir", lambda _: directory)
+    transcript = directory / "claude.jsonl"
+    prompt = {"sessionId": "claude", "type": "user", "message": {"content": "Continue with the tests"}}
+    record = json.dumps(prompt).encode() + b"\n"
+    transcript.write_bytes(record)
+    assert build_project_index(str(project)).get_total_messages() == 1
+    transcript.write_bytes(record * 2)
+    write(project, "first", turn("a", "Inspect the changes"))
+    write(project, "second", turn("b", "Check the changes"))
+
+    with monkeypatch.context() as patch:
+        if failure == "no-home":
+            patch.delenv("CODEX_HOME")
+
+            def no_home():
+                raise RuntimeError("home unavailable")
+
+            patch.setattr(Path, "home", no_home)
+        else:
+            writes = []
+
+            def broken_preview(*args):
+                writes.append(1)
+                if len(writes) == 2:
+                    raise OSError("preview directory is read-only")
+
+            patch.setattr(search, "write_codex_previews", broken_preview)
+        result = build_project_index(str(project))
+        if failure == "preview-write":
+            assert len(writes) == 2
+    assert list(result.sessions) == ["claude"]
+    saved = SessionIndex(folder / "session_index.json")
+    assert saved.sessions == result.sessions
+    assert saved.get_session("claude")["prompt_count"] == 2
+    assert build_project_index(str(project)).get_session_count() == 3
+
+
+def test_failed_discovery_omits_codex_for_this_pass_without_erasing_history(project, monkeypatch):
+    from windvane.mining import session_index, sources
+
+    write(project, "one", turn("a", "Check the parser"))
+    index = build_project_index(str(project))
+    transcripts = project.parent / "transcripts"
+    transcripts.mkdir()
+    monkeypatch.setattr(reader, "resolve_jsonl_dir", lambda _: transcripts)
+    (transcripts / "claude.jsonl").write_bytes(b'{"type":"user","sessionId":"claude"}\n')
+
+    def unavailable(*args):
+        raise OSError("Cannot access the sessions folder")
+
+    monkeypatch.setattr(sources, "discover", unavailable)
+    assert set(build_project_index(str(project)).sessions) == {"claude"}
+    assert set(session_index.SessionIndex(index._path).sessions) == {"claude", session_key("one")}
+
+
+def test_saving_a_filtered_view_never_drops_its_parents_other_sessions(project, monkeypatch):
+    from windvane.mining import search, session_index
+
+    for child in ("left", "right"):
+        (project / child).mkdir()
+        write(project, child, turn(child, child), cwd=project / child)
+    parent = build_project_index(str(project))
+    initial = list(parent.sessions)
+    visible = next(child for child in ("left", "right") if session_key(child) == initial[0])
+    vectors = parent._path.with_name("session_embeddings_index.json")
+    postings = search._load_index(vectors, parent._path, str(project)).postings
+    with monkeypatch.context() as patch:
+        patch.setattr(session_index, "_try_load_index", lambda *_: parent)
+        view = resolve_project_index(str(project / visible))
+        assert list(view.sessions) == initial[:1]
+        assert len(parent.sessions) == 2
+        view.update_session(session_index.SessionMeta(session_id="new"))
+        view.save()
+    stored = session_index.SessionIndex(parent._path)
+    assert list(stored.sessions) == initial + ["new"]
+    assert search._load_index(vectors, parent._path, str(project)).postings is postings
+
+
+def test_missing_codex_directory_skips_discovery_walk(project, monkeypatch):
+    from windvane.mining.sources import discover
+
+    monkeypatch.setattr(Path, "glob", lambda *_: pytest.fail("missing sessions folder was scanned"))
+    assert discover(str(project)) == {}
+
+
+def test_rollout_header_cache_is_shared_by_projects_but_keeps_ownership(project, monkeypatch):
+    from windvane.mining import sources
+
+    other = project.with_name("another-project")
+    other.mkdir()
+    first = write(project, "first", turn("a", "private text"), git={"branch": "private-branch"},
+                  instructions="private instructions")
+    second = write(project, "second", turn("b", "Other"), cwd=other)
+    opened = []
+    original = Path.open
+
+    def observe(path, *args, **kwargs):
+        if path in (first, second):
+            opened.append(path)
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", observe)
+        assert set(sources.discover(str(project))) == {session_key("first")}
+        assert set(opened) == {first, second}
+        opened.clear()
+        assert set(sources.discover(str(other))) == {session_key("second")}
+        assert set(sources.discover(str(project))) == {session_key("first")}
+        assert not opened
+        with original(first, "ab") as stream:
+            stream.write(turn("c", "Next"))
+        assert set(sources.discover(str(project))) == {session_key("first")}
+        assert opened == [first]
+        opened.clear()
+        stat = second.stat()
+        os.utime(second, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        assert set(sources.discover(str(other))) == {session_key("second")}
+        assert opened == [second]
+
+    cache = Path(os.environ["WINDVANE_DIR"]) / "codex_rollouts.json"
+    text = cache.read_text(encoding="utf-8")
+    assert all(s not in text for s in ("private", "another-project", "rollout-", str(project)))
+    cache.write_bytes(b"bad cache")
+    assert set(sources.discover(str(other))) == {session_key("second")}
+
+
+def test_discovery_rechecks_a_linked_working_directory_when_its_target_changes(project, monkeypatch):
+    from windvane.mining import sources
+
+    link = project.parent / "link"
+    other = project.with_name("other")
+    destination = project
+    original = Path.resolve
+
+    # Simulate a retargeted junction without requiring link privileges on Windows.
+    def resolve(path, *args, **kwargs):
+        return destination if path == link else original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    write(project, "linked", turn("a", "Check files"), cwd=link)
+    assert set(sources.discover(str(project))) == {session_key("linked")}
+    destination = other
+    assert not sources.discover(str(project))
+    assert set(sources.discover(str(other))) == {session_key("linked")}
