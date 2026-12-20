@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.34 (2026-12-20)
+
+- **The resume prompt follows a compaction when you typed while the turn ran.** In the desktop app, a message typed while Claude is working is queued and reaches plugins without the id of the running turn. windvane read such a message as you continuing after the compaction and skipped its resume prompt, so the session sat idle after `compact_now`. windvane now tracks whether a turn is running and counts only a message sent while none is. A message typed during the compaction itself still cancels the resume prompt, as before.
+
+Tests: the mod's tests pass, with a regression test for this case. Sessions already running need `/reload-plugins` to pick this up.
+
 ## 1.0.33 (2026-12-20)
 
 - **`compact_now` compacts in the Claude desktop app.** The desktop app runs Claude Code as an SDK session, where a plugin cannot compact directly ("compaction here runs inside a turn"). windvane asked at every turn end, was refused each time, and logged the refusal only to the debug log, so the conversation never compacted and nothing said why. Now, when the direct call is refused, windvane runs `/compact` as a command half a second after the turn ends, the same as if you had typed it. The brief still rides in the compaction and the resume prompt still follows when Claude Code does not carry on by itself. If `/compact` cannot run either, a line in the transcript says so and the compaction is asked for again at the next turn end. A host that raises no turn end has the compaction started from the Stop instead.
