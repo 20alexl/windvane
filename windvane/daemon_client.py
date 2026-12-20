@@ -26,6 +26,8 @@ import sys
 import threading
 import time
 
+_T0 = time.time()  # this process's first line, for the daemon's timing (windvane.perf)
+
 # Events this client sends to the daemon. Lifecycle events (session
 # start/end, stop, compaction) run in-process from here: they are rare and
 # this path pays an interpreter start either way. The daemon serves most of
@@ -147,6 +149,7 @@ def _try_daemon(hook_type: str, payload: str) -> bool:
             # applies for the call (daemon.SESSION_ENV).
             "env": {k: os.environ.get(k, "") for k in SESSION_ENV
                     if k not in CODEX_MARKS or hook_type.startswith("codex_")},
+            "t0": _T0,
         }
         line = (json.dumps(request) + "\n").encode("utf-8")
         if len(line) > MAX_LINE_BYTES:

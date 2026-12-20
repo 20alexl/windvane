@@ -1122,3 +1122,21 @@ def test_codex_and_claude_share_one_warm_store_but_separate_sessions(ss, listene
     assert ss._WARM is warm and warm is not None
     assert os.environ["CLAUDE_CODE_SESSION_ID"] == "starter"
     assert common._session_id == ""
+
+
+def test_a_served_hook_records_its_timing_by_path(ss, listener, monkeypatch):
+    """Each served hook leaves one windvane.perf sample, keyed bridge for
+    POST /hook and client for the line protocol, with the client's own time
+    when it sent its start."""
+    from windvane import perf
+
+    perf.reset()
+    monkeypatch.setattr(ss, "_serve_hook_event_locked", lambda hook_type, payload, env: {"output": ""})
+    status, _, _, body = _post(listener, {"hook_event": "stop_json", "stdin": "{}"})
+    assert status == 200 and body == {"output": ""}
+    line = json.dumps({"token": TOKEN, "hook_event": "stop_json", "stdin": "{}", "t0": time.time() - 0.05}) + "\n"
+    assert json.loads(_raw(listener, line.encode()).decode()) == {"output": ""}
+    rows = perf.summary()["stop_json"]
+    assert rows["bridge"]["n"] == 1 and rows["bridge"]["client_p50"] is None
+    assert rows["client"]["n"] == 1 and rows["client"]["client_p50"] >= 40
+    perf.reset()
