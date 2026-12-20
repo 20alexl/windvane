@@ -191,7 +191,14 @@ def test_compact_now_reports_distance_to_the_native_limit_from_its_own_rollout(p
     assert not reply["isError"]
     text = reply["content"][0]["text"]
     assert text.startswith("Banked the drafted checkpoint")
-    assert f"about {expected} away" in text and "/compact" in text
+    assert f"about {expected} away" in text and text.count("/compact") == 1
+    from windvane.codex.session import request_for
+    from windvane.codex.transport import dispatch
+
+    direct = dispatch(request_for("compact_now", {}, {"threadId": "root"}))
+    assert not direct["isError"]
+    assert direct["text"].endswith("To compact immediately, type /compact in Codex.")
+    assert direct["text"] == text
     assert "at the end of the turn" not in text and "scheduled" not in text
     stale = "2020-01-01T00:00:00Z"
     rollout.write_bytes(b"".join(json.dumps(dict(row, timestamp=stale)).encode() + b"\n" for row in records))

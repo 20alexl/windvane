@@ -12,7 +12,6 @@ from windvane.privacy import redact
 
 _PROTOCOL = "2025-11-25"
 _DEFAULT_BUDGET = 60_000  # hooks/door.ts
-_COMPACT = "To compact immediately, type /compact in Codex."
 
 
 def _result(text: str, error: bool = False) -> dict:
@@ -38,10 +37,7 @@ def _call(name: str, args: dict, meta: dict) -> dict:
     except ValueError as exc:
         return _result(str(exc), True)
     reply = dispatch(request)
-    result = _result(reply["text"], reply["isError"])
-    if name == "compact_now" and not reply["isError"]:
-        result["content"][0]["text"] += "\n" + _COMPACT
-    return result
+    return _result(reply["text"], reply["isError"])
 
 
 def _error(code: int, message: str, id_=None) -> dict:

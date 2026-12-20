@@ -111,6 +111,7 @@ def test_skipping_a_long_prefix_preserves_a_complete_pair(tmp_path):
 def store(tmp_path, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setenv("CODEX_HOME", str(tmp_path / "home"))
+        patch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
         patch.setenv("WINDVANE_DIR", str(tmp_path / "store"))
         patch.setenv("WINDVANE_NO_DAEMON", "1")
         patch.setenv("WINDVANE_LIVE_MINE", "0")
@@ -121,13 +122,13 @@ def store(tmp_path, monkeypatch):
         yield tmp_path
 
 
-def test_codex_uses_shared_marks_but_no_claude_settings_or_mirror(store, monkeypatch):
+def test_only_the_early_mark_uses_plugin_options_and_no_claude_mirror(store, monkeypatch):
     from windvane import config, pressure
 
     def unexpected(*args):
-        pytest.fail("Codex tried to use Claude's settings, mirror or marks")
+        pytest.fail("Codex tried to use Claude's mirror or marks")
 
-    monkeypatch.setattr(config, "plugin_config", unexpected)
+    monkeypatch.setattr(config, "plugin_config", lambda: {"output_reserve": 100_000, "last_call_percent": 20})
     monkeypatch.setattr(pressure, "read_mirror", unexpected)
     monkeypatch.setattr(pressure, "write_marks", unexpected)
     monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "100000")
@@ -317,6 +318,28 @@ def test_only_trusted_project_layers_can_override_the_limit_for_a_thread(store):
     assert limit((store, "untrusted")) == 160_000
     (child / ".codex/config.toml").write_bytes(b"model_auto_compact_token_limit = 500000\n")
     assert limit((child, "trusted")) == 189_473
+
+
+@pytest.mark.parametrize("layer", ["plugin", "user"])
+def test_early_mark_follows_shared_settings_and_native_limit(store, layer):
+    home = store / "home"
+    home.mkdir()
+    (home / "config.toml").write_bytes(b"model_auto_compact_token_limit = 450000\n")
+    options = {"early_compaction": "45%"}
+    if layer == "plugin":
+        settings = store / "claude/settings.json"
+        data = {"pluginConfigs": {"windvane@local": {"options": options}}}
+    else:
+        settings = store / "store/config.json"
+        data = options
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_bytes(json.dumps(data).encode())
+    write_rollout(store, *sample(202_499, window=475_000))
+    hook(store, "SessionStart", source="startup")
+    assert "Early mark" not in tool(store, "before")
+    write_rollout(store, *sample(202_500, window=475_000))
+    assert "Early mark" in tool(store, "at")
+    assert "Early mark" not in tool(store, "after")
 
 
 def test_prompt_and_tools_share_one_warning_per_band_and_skip_children(store):

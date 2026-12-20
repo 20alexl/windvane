@@ -31,7 +31,8 @@ def pressure_band(used: int, window: int, project: str = "", *, limit: int | Non
     if used >= marks["headsup_at"]:
         return "headsup"
     # Codex reports tokens without a reliable price for the turn.
-    raw = config.knob("early_compaction", project, include_plugin=False)
+    # Share the plugin's early mark. The window and status line are host-specific.
+    raw = config.knob("early_compaction", project)
     if isinstance(raw, str) and (match := re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*%", raw.strip())):
         percent = float(match[1])
         if 0 < percent < 100 and used * 100 >= limit * percent:

@@ -78,7 +78,7 @@ Windvane compares tokens from the latest completed response with the window repo
 
 Reminders reach the model after a tool call or at the next prompt. Each mark fires once per cycle. A jump straight to the last call skips earlier reminders. A checkpoint saved for that reading already answers it.
 
-- Set `early_compaction` to a percentage such as `"40%"` in windvane's project or user configuration, or set `WINDVANE_EARLY_COMPACTION=40%` before launching Codex. Leave it unset to skip the early mark. The dollar setting needs a per-turn cost that Codex does not supply here.
+- Codex shares the `early_compaction` percentage from windvane's Claude Code plugin settings. For example, 45% of a 450,000-token limit is 202,500. The environment variable `WINDVANE_EARLY_COMPACTION` takes priority, followed by project settings, plugin settings and user settings. Leave it unset in all four places to skip the mark. The dollar setting needs a per-turn cost that Codex does not supply here.
 - The early percentage, heads-up and last call use the estimated native compaction limit as their reference point. The meter still shows tokens used divided by the whole reported window. Windvane respects `headsup_percent`, `last_call_percent` and `output_reserve`. For example, with a 475,000-token window and a 450,000-token limit, the default heads-up is at 374,250 and the last call at 398,000. An optional 40% early mark falls at 180,000.
 
 Windvane reads `model_auto_compact_token_limit` from `$CODEX_HOME/config.toml` (normally `~/.codex/config.toml`) and trusted project layers. It never changes those settings. Python 3.10 can read a simple top-level integer before any tables. Use Python 3.11 or newer for full TOML and project trust settings.
@@ -94,7 +94,7 @@ The six windvane tools work without the meter. To use it in the Codex terminal, 
 command = "python"
 args = ["-m", "windvane.codex.statusline"]
 cwd = "/absolute/path/to/checkout"
-env_vars = ["WINDVANE_DIR", "WINDVANE_EARLY_COMPACTION", "WINDVANE_HEADSUP_PERCENT", "WINDVANE_LAST_CALL_PERCENT", "WINDVANE_OUTPUT_RESERVE"]
+env_vars = ["WINDVANE_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "WINDVANE_EARLY_COMPACTION", "WINDVANE_HEADSUP_PERCENT", "WINDVANE_LAST_CALL_PERCENT", "WINDVANE_OUTPUT_RESERVE"]
 
 [tui]
 status_line_provider = { server = "windvane-status", tool = "meter" }

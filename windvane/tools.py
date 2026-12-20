@@ -393,6 +393,7 @@ def _compact_now(warm: Warm, args: dict, raw: dict) -> str:
                 text += f" That limit is about {left:,} {'token' if left == 1 else 'tokens'} away."
         except Exception:
             pass  # The checkpoint has landed even if the measurement failed.
+        text += "\nTo compact immediately, type /compact in Codex."
     return text
 
 
