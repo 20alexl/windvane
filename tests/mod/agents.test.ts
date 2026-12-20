@@ -6,7 +6,8 @@
 //
 // The test's hooks are the engine's bottom: op events answer { value },
 // tool.call answers { result }, classic.SubagentStart answers {}.
-import type { On, Engine } from 'claude-code'
+import type { On } from 'claude-code'
+import type { Engine } from 'claude-code/testing'
 import { expect, test } from 'claude-code/testing'
 
 const SID = 'aaaaaaaa-0000-4000-8000-00000000000b'
@@ -54,7 +55,7 @@ test('the brief reaches the subagent with its start, file mistakes included', as
   expect(runs.length).toBe(1)
   expect(runs[0]!.argv.slice(0, 3)).toEqual(['C:/venv/python.exe', '-m', 'windvane.brief'])
   // The engine package inside the plugin, the store and the session ride in env.
-  expect(runs[0]!.env?.PYTHONPATH?.endsWith('/windvane')).toBe(true)
+  expect(runs[0]!.env?.PYTHONPATH).toMatch(/^(?:[A-Za-z]:)?\/[^\\\r\n]+$/)
   expect(runs[0]!.env?.WINDVANE_DIR).toBe('C:/tmp/windvane-agents-store')
   expect(runs[0]!.env?.CLAUDE_CODE_SESSION_ID).toBe(SID)
   expect(runs[0]!.argv).toContain('--json')

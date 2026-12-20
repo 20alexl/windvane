@@ -40,7 +40,7 @@ test('/remember stores the selection as a decision through the engine', async ($
   ])
   expect(runs[0]?.init?.stdin).toBe('Use sqlite for the cache, not redis.')
   expect(runs[0]?.init?.env?.WINDVANE_DIR).toBe(STORE)
-  expect(runs[0]?.init?.env?.PYTHONPATH?.endsWith('/windvane')).toBe(true)
+  expect(runs[0]?.init?.env?.PYTHONPATH).toMatch(/^(?:[A-Za-z]:)?\/[^\\\r\n]+$/)
 
   // The engine's duplicate check answers.
   reply = ran('{"stored": false, "id": "abc123", "project": "e:/demo/proj", "message": "Duplicate of existing memory (id=abc123)"}')

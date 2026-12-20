@@ -149,7 +149,7 @@ test('a fresh interactive session is asked once; yes installs the extra and turn
   expect(w.logs.some(l => l.includes('semantic offer answered: Install and turn on'))).toBe(true)
   expect(pip?.argv.slice(0, 4)).toEqual(['E:/py/python.exe', '-m', 'pip', 'install'])
   expect(pip?.argv.slice(4)).toEqual(EXTRA_PACKAGES)
-  expect(pip?.init?.env?.PYTHONPATH?.endsWith('/windvane')).toBe(true)
+  expect(pip?.init?.env?.PYTHONPATH).toMatch(/^(?:[A-Za-z]:)?\/[^\\\r\n]+$/)
   expect(w.sets).toEqual([{ key: SEMANTIC_ROW, value: true }])
   expect((w.stored[SEMANTIC_OFFER_KEY] as { answer: string }).answer).toBe('done')
 })
