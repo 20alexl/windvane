@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "windvane": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["-m", "windvane.codex.mcp"],
+      "cwd": ".",
+      "env_vars": ["WINDVANE_DIR", "CODEX_HOME"]
+    }
+  }
+}

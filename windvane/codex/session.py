@@ -48,6 +48,13 @@ def request_for(name: str, arguments: dict, meta: dict) -> dict:
         cwd = Path(active)
         if not cwd.is_absolute() or not cwd.is_dir():
             raise ValueError("The session project is unavailable. Reopen it in Codex.")
+    elif cwd.resolve() == Path(__file__).resolve().parents[2]:
+        # Both the plugin and manual registration start Python in the engine
+        # directory. Tool discovery can precede trust in the SessionStart hook.
+        explicit = Path(arguments.get("project_path") or "")
+        if not explicit.is_absolute():
+            raise ValueError("No project bound. Review /hooks and start a new chat, or pass an absolute project_path.")
+        cwd = explicit.resolve()
 
     args = dict(arguments)
     if args.get("project_path"):
