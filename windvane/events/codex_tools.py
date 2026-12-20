@@ -75,6 +75,13 @@ def pre_tool(project_dir: str) -> None:
     with atomic.locked(c.get_state_file(), must_land=True):
         if checks._denied_by_the_halt(data):
             return
+        if "codex_model" in data:
+            # A checkpoint tool can answer before PostToolUse sees the new model.
+            from windvane.codex.usage import observe_model
+
+            state = c.load_state()
+            if observe_model(state, data["codex_model"]):
+                c.save_state(state)
         project = c.session_project(project_dir)
         matched, denied = _rules(project, data, before=True)
         if matched:
@@ -151,5 +158,9 @@ def post_tool(project_dir: str) -> None:
             name = data["tool_name"]
             activity = {"collaborationspawn_agent": "Agent", "collaborationwait_agent": "TaskOutput"}
             stall.note_tool(state, activity.get(name, name), data["tool_input"])
+        if not data.get("agent_id"):
+            warning = c.codex_pressure(state, project_dir)
+            if warning:
+                text = f"{text}\n{warning}" if text else warning
         c.save_state(state)
     c.emit_context("PostToolUse", text)

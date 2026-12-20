@@ -24,6 +24,9 @@ class Rollout:
     offset: int = 0
     identity: tuple[int, int] | None = None
     rewound: bool = False
+    # Skipping an old prefix is harmless for pressure. A gap at the end could
+    # hide a model switch or compaction, even with a valid measurement before it.
+    tail_intact: bool = True
 
 
 def _review(source) -> bool:
@@ -64,6 +67,7 @@ def _tail(stream: BinaryIO, size: int, limit: int, result: Rollout) -> list[byte
     partial = lines.pop()
     if partial or stream.tell() != size:
         result.incomplete = True
+        result.tail_intact = False
     result.offset = stream.tell() - len(partial) if data else start
     return lines
 
@@ -87,9 +91,11 @@ def _records(lines: list[bytes], result: Rollout) -> None:
             row = json.loads(raw)
         except (ValueError, RecursionError):
             result.incomplete = True
+            result.tail_intact = False
             continue
         if not isinstance(row, dict) or not isinstance(row.get("payload"), dict):
             result.incomplete = True
+            result.tail_intact = False
             continue
         kind = row.get("type")
         if kind == "session_meta":

@@ -116,6 +116,9 @@ def handle(data: dict) -> str:
     if not cwd.is_absolute() or not cwd.is_dir():
         return ""
     payload = _payload(event, data)
+    if not data.get("agent_id") and event != "SessionEnd":
+        model = data.get("model")
+        payload["codex_model"] = model if isinstance(model, str) and 0 < len(model) <= 256 else ""
     env = {"CLAUDE_PROJECT_DIR": _repo_root(str(cwd)), "CLAUDE_CODE_SESSION_ID": payload["session_id"]}
     previous = {k: os.environ.get(k) for k in env}
     start = Path.cwd()

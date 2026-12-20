@@ -241,6 +241,7 @@ def _hook_session_start(project_dir: str) -> None:
             permission_mode=_perm,
             transcript_path=_transcript,
             source=str(source or "startup"),
+            codex_model=data.get("codex_model", "") if codex and stdin_data else None,
         )
 
         # Start the daemon in the background (non-blocking; returns at once

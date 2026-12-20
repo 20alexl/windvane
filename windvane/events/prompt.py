@@ -22,6 +22,7 @@ from windvane.events.common import (
     _truncate,
     _with_pressure,
     check_session_active,
+    codex_pressure,
     emit_context,
     filter_rules_in_claude_md,
     get_checkpoint_data,
@@ -253,6 +254,7 @@ def _hook_prompt(project_dir: str) -> None:
         # Resolve project from recently edited files (not just cwd)
         state = load_state()
         dirty = False
+        warning = ""
         if is_codex() and prompt_text:
             note_rollout_path(state, data)
             facts = state.setdefault("codex", {})
@@ -261,6 +263,7 @@ def _hook_prompt(project_dir: str) -> None:
                 return
             facts["prompt_turn"] = turn
             facts.setdefault("first_prompt", prompt_text[:600])
+            warning = codex_pressure(state, project_dir)
         # The run block records the permission mode for the run report.
         # SessionStart's input carries none; the first prompt's does.
         _perm = str(data.get("permission_mode") or "") if isinstance(data, dict) else ""
@@ -287,6 +290,8 @@ def _hook_prompt(project_dir: str) -> None:
         result = reminder_for_prompt(project_dir, prompt_text)
         if not is_codex():
             result = _with_pressure(result, project_dir)
+        elif warning:
+            result = f"{result}\n{warning}" if result else warning
         emit_context("UserPromptSubmit", result)
     except Exception:
         pass

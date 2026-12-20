@@ -146,12 +146,13 @@ def _hook_post_compact(project_dir: str) -> None:
     compaction restored. No output (see the module docstring)."""
     try:
         stdin_data = _read_stdin_with_timeout(0.5)
-        if stdin_data:
-            json.loads(stdin_data)  # compact_summary is not used
+        data = json.loads(stdin_data) if stdin_data else {}
 
         from windvane import pressure
 
         state = load_state()
+        if c.is_codex():
+            c.note_rollout_path(state, data)
         pressure.note_compaction(state)
         save_state(state)
 

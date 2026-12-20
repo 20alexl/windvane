@@ -692,6 +692,20 @@ def test_checkpoint_text_and_cadence_say_the_recorder_drafted_the_record():
     assert "60 turns" in cp.cadence_text(60)
 
 
+def test_codex_ignores_statusline_data_and_leaves_claude_marks_alone(monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "750000")
+    monkeypatch.setattr(cp.config, "plugin_config", lambda: {"last_call_percent": 60})
+    for sid in ("same", "same-codex"):
+        cp.record_statusline(_payload(sid, 500_000))
+    assert cp.current_assessment({}, "same")["band"] == "checkpoint"
+    before = cp.marks_path("same").read_bytes()
+    assert json.loads(before)["checkpoint_at"] == 450_000
+    assert cp.context_after_save({}, "same-codex") == ""
+    assert cp.nudge({}, "same-codex") == ("", False)
+    assert not cp.marks_path("same-codex").exists()
+    assert cp.marks_path("same").read_bytes() == before
+
+
 def test_the_marks_are_written_for_the_mod_with_the_knobs_applied(tmp_path: Path, monkeypatch):
     """The mod computes the default marks itself and cannot read the engine's
     knobs; each assessment writes the marks it stood on beside the mirror,

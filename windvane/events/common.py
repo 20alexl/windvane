@@ -278,10 +278,24 @@ def _track_tool_duration(state: dict, tool_name: str, duration_ms: int):
 
 
 def note_rollout_path(state: dict, data: dict) -> None:
-    """Keep the host-provided path separate from Claude's transcript readers."""
+    """Track the main Codex thread's rollout and the model the host reports."""
     path = data.get("codex_transcript_path")
     if path:
         state.setdefault("run", {})["codex_transcript_path"] = path
+    if "codex_model" in data:
+        from windvane.codex.usage import observe_model
+
+        observe_model(state, data["codex_model"], reset="trigger" in data)
+
+
+def codex_pressure(state: dict, project_dir: str) -> str:
+    """Only the outer Codex handler delivers a warning and saves the latches."""
+    try:
+        from windvane import pressure
+
+        return pressure.nudge(state, _session_id, project_dir)[0]
+    except Exception:
+        return ""
 
 
 def mark_session_started(
@@ -289,6 +303,7 @@ def mark_session_started(
     permission_mode: str = "",
     transcript_path: str = "",
     source: str = "startup",
+    codex_model: str | None = None,
 ):
     """Mark that the session started - resets some counters, and records
     the run block the run report reads (start commit, permission mode, the
@@ -325,6 +340,10 @@ def mark_session_started(
     if transcript_path:
         # Keep rollouts out of Claude's transcript readers.
         run["codex_transcript_path" if is_codex() else "transcript_path"] = transcript_path
+    if codex_model is not None:
+        from windvane.codex.usage import observe_model
+
+        observe_model(state, codex_model, reset=source in ("compact", "clear", "fork"))
     if not run.get("start_commit"):
         try:
             import subprocess as _sp

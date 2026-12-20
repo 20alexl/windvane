@@ -352,12 +352,15 @@ def _context_after_save(project_dir: str) -> str:
     comes next, so the fill rides on its answer. Never raises: the save
     stands either way."""
     from windvane import draft as _d, pressure as _p
+    from windvane.checkpoints import session_host
 
     try:
         sid, state, _transcript = _d.session_inputs()
         if not sid or not isinstance(state, dict):
             return ""
         text = _p.context_after_save(state, sid, project_dir)
+        if session_host(sid) == "codex":
+            return text  # No pending compaction to persist over concurrent tool hooks.
         # The reply that puts the compaction to the model stages the
         # follow-through (pressure.compact_pending); the next turn's nudge
         # reads it from the session's state, so the state is written here.

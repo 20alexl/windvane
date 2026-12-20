@@ -199,13 +199,15 @@ def _coerce(key: str, raw: Any) -> Any:
     return raw
 
 
-def knob(key: str, project_dir: str = "") -> Any:
+def knob(key: str, project_dir: str = "", *, include_plugin: bool = True) -> Any:
     """One setting, resolved through the four layers. An unknown key reads
-    the layers the same way and returns None when no layer names it."""
+    the layers the same way and returns None when no layer names it.
+    Set include_plugin=False to omit Claude Code's plugin settings."""
     env = os.environ.get(ENV_PREFIX + key.upper(), "")
     if env.strip():
         return _coerce(key, env) if key in DEFAULTS else env
-    for layer in (_read_json(config_path(project_dir)) if project_dir else {}, plugin_config(), user_config()):
+    project = _read_json(config_path(project_dir)) if project_dir else {}
+    for layer in (project, plugin_config() if include_plugin else {}, user_config()):
         if key in layer and layer[key] is not None and layer[key] != "":
             return _coerce(key, layer[key]) if key in DEFAULTS else layer[key]
     return DEFAULTS.get(key)
