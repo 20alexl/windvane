@@ -8,6 +8,7 @@
 - **`mine decisions` shows the right conversation and redacts nearby secrets.** When the same text appears twice in a session, each result now shows the messages around that occurrence. The surrounding messages go through the same secret filter as the search results.
 - **Install the Codex side the same way as the Claude side.** From a clone, `codex plugin marketplace add ./windvane` and `codex plugin add windvane@windvane`, with no build step. The tool server starts through a small launcher that picks `python` on Windows and `python3` elsewhere. The packaged and manual setups remain in [the Codex guide](docs/codex.md).
 - **A shorter README.** Setup for both clients side by side; the tools, commands, data locations and unattended runs moved to [the reference](docs/reference.md).
+- **The pane says what windvane last put into the context.** A line under the summary names the kinds the newest hook output carried (rules, checkpoint, history, a file's reminders, a context or budget note) and how long ago, for example `Last shown rules, checkpoint · 3m ago`. The engine keeps it per session; what the model sees is unchanged.
 - **Hook timings.** The daemon records how long each hook waited and ran, and by which path it came: the plugin's bridge or a command hook's process. `python -m windvane.perf` prints the table, and `--probe` times the interpreter start a command hook pays. See [How long hooks take](docs/troubleshooting.md#how-long-hooks-take).
 
 ## 1.0.34 (2026-12-20)

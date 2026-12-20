@@ -179,7 +179,7 @@ def _prune_session_states(max_age_days: float = 7.0):
         return
     cutoff = time.time() - max_age_days * 86400
     for f in sessions_dir.iterdir():
-        if not (f.suffix in (".json", ".mod", ".briefed", ".tmp") or ".corrupt-" in f.name):
+        if not (f.suffix in (".json", ".mod", ".briefed", ".delivered", ".tmp") or ".corrupt-" in f.name):
             continue
         try:
             if f.stat().st_mtime < cutoff:

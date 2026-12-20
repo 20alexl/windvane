@@ -113,7 +113,24 @@ def main() -> None:
     if handler is None:
         return
     project_dir = common.get_project_dir()
-    handler(project_dir)
+    if common.is_codex():
+        # The Codex adapter limits the output first and records what survived.
+        handler(project_dir)
+        return
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            handler(project_dir)
+    finally:
+        out = buf.getvalue()
+        sys.stdout.write(out)
+        if out and common._session_id:
+            from windvane import delivered
+
+            delivered.record(common.get_state_file(), out)
 
 
 def dispatch(event: str, stdin_text: str) -> str:

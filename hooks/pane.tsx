@@ -79,6 +79,20 @@ function list(...values: (string[] | undefined)[]): string[] {
 
 // The pane's body, from the store as it stands; `file` is the one the model
 // last touched, when any.
+// What windvane last put into this session's context: the engine keeps the
+// kinds of the newest hook output that carried any in sessions/<id>.delivered.
+async function readShown(io: Io, store: string, sid: string): Promise<PaneView['shown']> {
+  if (!sid) return undefined
+  try {
+    const data = JSON.parse(await io.read(`${store}/sessions/${sid}.delivered`)) as { at?: unknown; labels?: unknown }
+    const labels = Array.isArray(data.labels) ? data.labels.filter((s): s is string => typeof s === 'string') : []
+    if (typeof data.at === 'number' && labels.length) return { at: data.at, labels }
+  } catch {
+    // no file yet, or one being written: nothing to show
+  }
+  return undefined
+}
+
 export async function loadView(host: Host, file: string | undefined): Promise<PaneView> {
   const io = ioOf(host)
   const store = await host.store()
@@ -94,6 +108,8 @@ export async function loadView(host: Host, file: string | undefined): Promise<Pa
   const mistakes = file ? mistakesFor(await readEntries(io, store, fileChain.length ? fileChain : chain), file) : []
 
   const view: PaneView = { loadedAt: Date.now(), store, project: chain[0]?.path, rules, file, mistakes }
+  const shown = await readShown(io, store, await host.sessionId().catch(() => ''))
+  if (shown) view.shown = shown
   if (rec) {
     const task = rec.task_description ?? ''
     const handoff = rec.handoff_summary || rec.summary || ''
@@ -175,6 +191,7 @@ export function drawPane(ui: Draw, data: PaneData, act: PaneActions): RenderElem
     view?.file ? `${count(view.mistakes.length, 'mistake')} for ${basename(view.file)}` : undefined,
   ].filter((s): s is string => s !== undefined)
   if (summary.length) row(summary.join(' · '), { dimColor: true })
+  if (view?.shown) row(`Last shown ${view.shown.labels.join(', ')} · ${ageText(view.shown.at, now).replace('ckpt ', '')} ago`, { dimColor: true })
 
   if (!view) {
     row('Nothing read yet: press Refresh.', { dimColor: true })

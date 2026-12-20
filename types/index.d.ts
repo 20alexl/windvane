@@ -58,6 +58,8 @@ export type PaneView = {
   rules: Line[]
   file?: string
   mistakes: Line[]
+  // What windvane last put into this session's context, by kind (sessions/<id>.delivered).
+  shown?: { at: number; labels: string[] }
 }
 
 declare module 'claude-code' {

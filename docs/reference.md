@@ -33,7 +33,7 @@ In Codex, `compact_now` saves the checkpoint and explains how to run `/compact`.
 
 | Task | Interactive Claude Code | Codex |
 |---|---|---|
-| Check progress | `/windvane` opens the checkpoint, rules and recent mistakes | Ask for windvane status |
+| Check progress | `/windvane` opens the checkpoint, rules and recent mistakes, and names what windvane last put into the context and when | Ask for windvane status |
 | Inspect usage | `/windvane-cost` shows the project ledger | Ask for a run report or enable the [terminal meter](codex.md) |
 | Keep a decision | Select transcript text and run `/remember` | Ask to remember a specific fact or log a decision |
 | Add strict rules | `/windvane-strict` | Ask for strict rules through `$windvane:reference` |

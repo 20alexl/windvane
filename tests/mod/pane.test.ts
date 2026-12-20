@@ -71,6 +71,7 @@ function files(): Record<string, string> {
     [`${STORE}/projects/root0001/latest_handoff.json`]: JSON.stringify(RING_ROOT),
     [`${STORE}/projects/proj0001/memory.json`]: JSON.stringify(MEMORY_PROJ),
     [`${STORE}/projects/root0001/memory.json`]: JSON.stringify(MEMORY_ROOT),
+    [`${STORE}/sessions/${SID}.delivered`]: JSON.stringify({ at: NOW - 180, labels: ['rules', 'checkpoint'] }),
   }
 }
 
@@ -141,6 +142,8 @@ test('/windvane shows the checkpoint, the rules and the touched file mistakes', 
 
     // The summary row: what the pane holds (no pressure figures in this test).
     expect(text).toContain('2 rules · 3 mistakes for db.py')
+    // What windvane last put into the context, from the engine's sessions/<id>.delivered.
+    expect(text).toContain('Last shown rules, checkpoint · 3m ago')
 
     // The checkpoint whole, from the project's ring (newer than the root's):
     // a labelled column, one item per row, paths by their last segment.
