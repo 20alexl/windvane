@@ -33,6 +33,12 @@ _stdin_cache: "str | None" = None
 _session_id: str = ""
 
 
+def is_codex() -> bool:
+    from windvane.checkpoints import session_host
+
+    return session_host(_session_id) == "codex"
+
+
 def _read_stdin_with_timeout(timeout_secs: float = 0.5) -> str:
     """
     Cross-platform stdin reader with timeout. Works on Windows and Unix.
@@ -271,11 +277,53 @@ def _track_tool_duration(state: dict, tool_name: str, duration_ms: int):
     d["max_ms"] = max(d["max_ms"], duration_ms)
 
 
+def note_rollout_path(state: dict, data: dict) -> None:
+    """Track the main Codex thread's rollout and the model the host reports."""
+    path = data.get("codex_transcript_path")
+    if path:
+        state.setdefault("run", {})["codex_transcript_path"] = path
+    if "codex_model" in data:
+        from windvane.codex.usage import observe_model
+
+        observe_model(state, data["codex_model"], reset="trigger" in data)
+
+
+def codex_pressure(state: dict, project_dir: str) -> str:
+    """Only the outer Codex handler delivers a warning and saves the latches."""
+    from windvane import pressure, stall
+
+    notes = state.get("codex", {}).pop("late_notes", [])
+    try:
+        work = session_project(project_dir, state)
+        st = stall.stall_state(state)
+        pending = st.get("pending") or {}
+        if st.pop("pending_halt", False):
+            st["pending"] = None
+            if stall.halted(state) and stall.autonomy_on(state, work):
+                notes.append(f"<windvane-halt>HALTED. {stall.codex_halt_text(_session_id)}</windvane-halt>")
+        elif pending:
+            bearings = []
+            if pending.get("strike", 0) >= 2 and stall.autonomy_on(state, work):
+                record, _ = _banner_checkpoint(project_dir, work, "resume", False, "")
+                if record:
+                    bearings.extend(_format_restored_context(record))
+                bearings.extend(_rules_block(work))
+            notes.append(stall.nudge(state, bearings, work, codex=True)[0])
+    except Exception:
+        pass
+    try:
+        notes.append(pressure.nudge(state, _session_id, project_dir)[0])
+    except Exception:
+        pass
+    return "\n".join(filter(None, notes))
+
+
 def mark_session_started(
     project_dir: str,
     permission_mode: str = "",
     transcript_path: str = "",
     source: str = "startup",
+    codex_model: str | None = None,
 ):
     """Mark that the session started - resets some counters, and records
     the run block the run report reads (start commit, permission mode, the
@@ -295,7 +343,13 @@ def mark_session_started(
     state["last_session_start"] = time.time()
     state["active_project"] = project_dir
     if not continuing:
-        state["prompts_this_session"] = 0  # Reset session prompt counter
+        state.pop("compact_draft", None)
+        if is_codex() and source != "prompt":
+            state.pop("run", None)
+            state.pop("pressure", None)
+            state.pop("codex", None)
+            state.pop("last_prompt", None)
+        state["prompts_this_session"] = int(is_codex() and source == "prompt")
         state["files_edited_this_session"] = []
         state["tool_durations"] = {}
     _run_v = state.get("run")
@@ -304,7 +358,12 @@ def mark_session_started(
     if permission_mode:
         run["permission_mode"] = permission_mode
     if transcript_path:
-        run["transcript_path"] = transcript_path
+        # Keep rollouts out of Claude's transcript readers.
+        run["codex_transcript_path" if is_codex() else "transcript_path"] = transcript_path
+    if codex_model is not None:
+        from windvane.codex.usage import observe_model
+
+        observe_model(state, codex_model, reset=source in ("compact", "clear", "fork"))
     if not run.get("start_commit"):
         try:
             import subprocess as _sp
@@ -339,7 +398,7 @@ def mark_session_started(
         pass
 
 
-def mark_session_ended():
+def mark_session_ended(*, keep_project: bool = False):
     """Mark that the session ended - preserve files for next session's context."""
     state = load_state()
 
@@ -358,7 +417,8 @@ def mark_session_ended():
     # days of one session, never one flip. The state file is one per
     # session, so the status needs no reset.
     state["files_edited_this_session"] = []
-    state["active_project"] = ""
+    if not keep_project:
+        state["active_project"] = ""
 
     save_state(state)
 
@@ -509,6 +569,8 @@ def check_session_active(project_dir: str) -> bool:
     # checkpoint, the rules, the mistakes) every time the resolved project
     # flipped between the workspace root and a sub-project.
     last_start = state.get("last_session_start")
+    if is_codex():
+        return bool(last_start)  # The project marker can belong to a different thread.
     if last_start:
         # Started once is started: the state is this session's own. A
         # four-hour window re-ran the full banner mid-session after any quiet
@@ -618,7 +680,7 @@ def get_checkpoint_data(project_dir: str = "") -> dict:
     return {}
 
 
-def get_handoff_data(project_dir: str = "") -> dict:
+def get_handoff_data(project_dir: str = "", *, exclude=()) -> dict:
     """Load the latest handoff -- nearest project first, then ancestor projects,
     then the global slot. Uses the durable ring-buffer store with the walk-up
     resolver so a sub-project's own handoff is never shadowed by the shared
@@ -626,8 +688,9 @@ def get_handoff_data(project_dir: str = "") -> dict:
     try:
         from windvane import checkpoints as _hs
 
-        data = _hs.read_latest(_handoff_candidate_dirs(project_dir), max_age_hours=48)
-        return data or {}
+        # A tool can save without a session ID. Pressure checks must see
+        # that save even when the calling session has its own older draft.
+        return _hs.read_latest(_handoff_candidate_dirs(project_dir), max_age_hours=48, exclude=exclude) or {}
     except Exception:
         return {}
 
@@ -741,7 +804,7 @@ def _resolve_session_project(project_dir: str, files: list) -> str:
 # ============================================================================
 
 
-def _subtree_manual_handoff(project_dir: str) -> dict:
+def _subtree_manual_handoff(project_dir: str, *, exclude=()) -> dict:
     """Newest MANUAL handoff across the workspace SUBTREE (descendant project
     rings). The walk-up resolver only looks at ancestors, so a fresh session
     opened at the workspace root could only ever see the root ring -- while
@@ -764,7 +827,7 @@ def _subtree_manual_handoff(project_dir: str) -> dict:
         hist = _hs.read_history(dirs)
         now = time.time()
         for h in hist:  # newest first
-            if h.get("kind") != "manual":
+            if h.get("kind") != "manual" or h in exclude:
                 continue
             ts = h.get("created", h.get("created_at", 0)) or 0
             if (now - ts) / 3600 <= 14 * 24:
@@ -774,7 +837,29 @@ def _subtree_manual_handoff(project_dir: str) -> dict:
         return {}
 
 
-def _own_session_checkpoint(dirs: list, session_id: str, transcript_path: str) -> tuple:
+def _codex_removals(sid: str) -> tuple[set, set]:
+    """A missing or partial rollout is not evidence against a checkpoint."""
+    if not sid or not sid.endswith("-codex") or sid != _session_id:
+        return set(), set()
+    from windvane.codex.rollout import read_rollout
+
+    state = load_state()
+    path = (state.get("run") or {}).get("codex_transcript_path", "")
+    source = read_rollout(path, sid, state.get("active_project") or get_project_dir())
+    if source.valid and source.tail_intact:
+        return source.removed_turns, source.removed_tasks
+    return set(), set()
+
+
+def _removed_entry(entry: dict, removed: tuple[set, set]) -> bool:
+    turns, tasks = removed
+    if not turns and not tasks:
+        return False
+    turn = (entry.get("metadata") or {}).get("codex_turn_id")
+    return turn in turns if turn else entry.get("task_id") in tasks
+
+
+def _own_session_checkpoint(dirs: list, session_id: str, transcript_path: str, *, removed=None) -> tuple:
     """This session's newest deliberate checkpoint that is still on the
     transcript's live branch, and the newer ones of its own it skipped
     because the user rewound past them. (None, []) when the session has no
@@ -805,15 +890,46 @@ def _own_session_checkpoint(dirs: list, session_id: str, transcript_path: str) -
             except Exception:
                 on_branch, everywhere = set(), set()
         skipped = []
+        if removed is None:
+            removed = _codex_removals(sid)
         for h in mine:
             tid = str(h.get("task_id") or "")
-            if tid and tid in everywhere and tid not in on_branch:
+            if (tid and tid in everywhere and tid not in on_branch) or _removed_entry(h, removed):
                 skipped.append(h)  # saved, then rewound past
                 continue
             return h, skipped
         return None, skipped
     except Exception:
         return None, []
+
+
+def _session_restore(dirs: list, sid: str, transcript: str, project: str) -> tuple:
+    """A deliberate save wins. A draft can lose the shared latest slot to
+    another session, so PreCompact also keeps one in this session's state."""
+    removed = _codex_removals(sid)
+    own, skipped = _own_session_checkpoint(dirs, sid, transcript, removed=removed)
+    if own or not sid or sid != _session_id:
+        return own, skipped
+    draft = load_state().get("compact_draft") or {}
+    cutoff = time.time() - 48 * 3600
+    if _removed_entry(draft, removed):
+        skipped.append(draft)
+    elif draft.get("session_id") == sid and draft.get("created", 0) >= cutoff:
+        saved = draft.get("project_path", "")
+        if not project or _normalize_path(saved) == _normalize_path(project) or _project_hash_dir(saved) in dirs:
+            return draft, skipped
+
+    # A Stop or an older PreCompact may have written only the shared pointer.
+    from windvane import checkpoints as ck
+
+    for entry in ck.read_history(dirs, limit=None):
+        if entry.get("kind") == "auto" and entry.get("session_id") == sid and ck._created_ts(entry) >= cutoff:
+            if _removed_entry(entry, removed):
+                if entry not in skipped:
+                    skipped.append(entry)
+                continue
+            return entry, skipped
+    return None, skipped
 
 
 def _display_path(path, project_path: str = "") -> str:
@@ -891,6 +1007,9 @@ def _format_restored_full(entry: dict, skipped: "list | None" = None) -> list[st
     except Exception:
         pass
     for s in (skipped or []):
+        if is_codex():
+            out.append(f"  Skipped {s.get('task_id') or 'a draft'} from a removed turn.")
+            continue
         out.append(
             f"  Skipped: {s.get('task_id', '?')} \"{_truncate(str(s.get('task_description') or s.get('summary') or ''), 80)}\""
             " sits on a rewound branch of this conversation (saved, then rewound past); not restored"
@@ -927,7 +1046,12 @@ def _format_restored_context(entry: dict) -> list[str]:
             sub = Path(resolve_project_for_file(files[0])).name
         except Exception:
             sub = ""
+    from windvane.checkpoints import checkpoint_host, session_host
+
     label = f"{entry.get('kind', 'auto')}, {age:.1f}h ago"
+    host = checkpoint_host(entry)
+    if host != session_host(_session_id) or (host == "codex" and entry.get("_another_session")):
+        label += ", saved in Codex" if host == "codex" else ", saved in Claude Code"
     if sub:
         label += f", {sub}"
     # task_id makes the teaser self-identifying: the model can restore
@@ -1511,7 +1635,12 @@ def _find_patterns_report(project_dir: str) -> dict:
             if info:
                 p = storage / "projects" / info["hash"] / "patterns.json"
                 if p.exists():
-                    return json.loads(p.read_text(encoding="utf-8"))
+                    report = json.loads(p.read_text(encoding="utf-8"))
+                    if is_codex():
+                        from windvane.codex.history import validated_patterns
+
+                        return validated_patterns(p.parent, report, _normalize_path(project_dir), check)
+                    return report
             parent = _normalize_path(str(Path(check).parent))
             if parent == check:
                 break
@@ -1633,6 +1762,8 @@ def _with_pressure(result: str, project_dir: str) -> str:
     site that injects for the main session should, because in an unattended
     /goal loop there are no user prompts and PostToolUse is the only delivery
     point that fires every turn."""
+    if is_codex():
+        return result  # Claude's status line and compaction controls are unavailable here.
     try:
         from windvane import pressure as _cp
         from windvane import stall as _stall
@@ -1679,6 +1810,8 @@ def _goal_bracket(state: dict, data: dict, project_dir: str, turn: bool) -> None
     the transcript's goal at Stop (turn=True), UserPromptSubmit and
     SessionEnd. A start writes the manifest; an end sends one alert and
     writes the run report. Saves the state when anything changed."""
+    if is_codex():
+        return  # A recorded Codex goal cannot prove the current live state.
     try:
         from windvane import goal as _ar
 
@@ -1833,7 +1966,9 @@ def _rules_block(work_project: str, project_memory: "dict | None" = None, shown:
     a subagent's brief reads exactly as the banner."""
     if project_memory is None:
         project_memory = load_project_memory(work_project)
-    rules = filter_rules_in_claude_md(get_project_rules(project_memory), work_project)
+    rules = get_project_rules(project_memory)
+    if not is_codex():
+        rules = filter_rules_in_claude_md(rules, work_project)
     if not rules:
         return []
     # The enforced rules first: a detector denies or warns on a tool call,
@@ -1847,16 +1982,17 @@ def _rules_block(work_project: str, project_memory: "dict | None" = None, shown:
     if shown is not None:
         shown.extend({**r, "category": "rule"} for r in rules[:5])  # the shown-memory log (windvane.shown)
     if len(rules) > 5:
-        out.append(f"  ... and {len(rules) - 5} more (the /windvane pane lists all)")
+        source = "memory(list_rules)" if is_codex() else "the /windvane pane"
+        out.append(f"  ... and {len(rules) - 5} more ({source} lists all)")
     return out
 
 
 def _banner_checkpoint(project_dir: str, work_project: str, source: str, has_resume_files: bool, transcript: str) -> tuple:
     """(record, skipped) the banner restores. On resume and compact THIS
     session's own newest deliberate checkpoint comes first (session_id on
-    the ring record), skipping one the user rewound past; the project's
-    newest is the fallback. The banner renders it whole on resume/compact
-    (_format_restored_full), as a teaser on a fresh start."""
+    the ring record), skipping one the user rewound past, then its own
+    draft. Without either, show the project's checkpoint as a labelled
+    pointer, just as on a fresh start."""
     restored: "dict | None" = {}
     skipped: list = []
     if source in ("resume", "compact"):
@@ -1867,18 +2003,19 @@ def _banner_checkpoint(project_dir: str, work_project: str, source: str, has_res
                     _d = get_windvane_storage_dir() / "projects" / _info["hash"]
                     if _d not in _dirs:
                         _dirs.append(_d)
-            restored, skipped = _own_session_checkpoint(_dirs, _session_id, transcript)
+            restored, skipped = _session_restore(_dirs, _session_id, transcript, work_project)
         except Exception:
             restored, skipped = {}, []
     if restored:
         return restored, skipped
     restored = {}
+    exclude = skipped if is_codex() else ()
     if has_resume_files:
-        restored = get_handoff_data(work_project)
+        restored = get_handoff_data(work_project, exclude=exclude)
     if not restored:
-        restored = _subtree_manual_handoff(project_dir)
+        restored = _subtree_manual_handoff(project_dir, exclude=exclude)
     if not restored:
-        restored = get_handoff_data(project_dir)
+        restored = get_handoff_data(project_dir, exclude=exclude)
     return _not_this_sessions(restored, _session_id), skipped
 
 
@@ -1901,7 +2038,7 @@ def _compaction_briefed(source: str, session_id: str) -> bool:
     checkpoint inside the compacted conversation itself (its session.compact
     hook writes sessions/<sid>.briefed). The banner then leaves both out
     instead of showing them twice."""
-    if source != "compact":
+    if source != "compact" or is_codex():
         return False
     try:
         from windvane import pressure as _cp

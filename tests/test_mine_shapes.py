@@ -62,6 +62,28 @@ def test_a_record_of_an_unknown_shape_costs_only_that_record(tmp_path, monkeypat
     assert kinds.count("user") == 1 and kinds.count("tool") == 1
 
 
+def test_malformed_codex_items_do_not_drop_the_next_message(tmp_path, monkeypatch):
+    from windvane.mining.session_index import build_project_index
+
+    with monkeypatch.context() as patch:
+        root = tmp_path / "project"
+        root.mkdir()
+        sessions = tmp_path / "client" / "sessions"
+        sessions.mkdir(parents=True)
+        patch.setenv("CODEX_HOME", str(sessions.parent))
+        patch.setenv("WINDVANE_DIR", str(tmp_path / "store"))
+        patch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+        patch.setenv("WINDVANE_NO_DAEMON", "1")
+        _write(sessions / "rollout-mixed.jsonl",
+               {"type": "session_meta", "payload": {"id": "one", "cwd": str(root)}},
+               {"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": []}}},
+               {"type": "response_item", "payload": {"type": "message", "role": "user", "content": {}}},
+               {"type": "event_msg", "payload": {"type": "user_message", "message": "Keep the parser"}})
+        index = build_project_index(str(root))
+        assert index.get_total_messages() == 1
+        assert search.search_sessions(str(root), "parser", method="keyword")[0].chunk_text == "Keep the parser"
+
+
 def test_result_text_is_always_a_string():
     for content in ("plain", [{"text": "a"}], [{"content": [{"text": "deep"}]}], [{"content": {"x": 1}}], None, 5):
         text, _err = search._result_text({"content": content})

@@ -10,6 +10,7 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import { neverConnected } from '../../hooks/tools'
+import { engineEnv } from '../../hooks/engine'
 
 const STORE = 'C:/tmp/windvane-tools-store'
 const SID = 'aaaaaaaa-0000-4000-8000-00000000000a'
@@ -18,6 +19,12 @@ const TOKEN = 'f'.repeat(64) // the store's daemon_token; the daemon refuses a P
 
 type Run = { argv: readonly string[]; init?: { stdin?: string; env?: Record<string, string>; timeoutMs?: number } }
 type Fetched = { url: string; headers: Record<string, string>; body: Record<string, unknown> }
+
+test('the engine uses the supplied plugin root whatever the checkout is named', () => {
+  const root = 'plugins/checkout'
+  expect(engineEnv(root, STORE, SID).PYTHONPATH).toBe(root)
+  expect(engineEnv('plugins\\checkout', STORE, SID).PYTHONPATH).toBe(root)
+})
 
 function ran(stdout: string, exitCode = 0, stderr = '') {
   return { value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } }
@@ -162,8 +169,7 @@ test('a refused connection falls back to the subprocess with the same request', 
   expect(request.env).toEqual({ CLAUDE_CODE_SESSION_ID: SID, WINDVANE_DIR: STORE, CLAUDE_PROJECT_DIR: 'E:\\demo\\proj' })
   // The engine ships inside the plugin; the process has no session env of its own.
   const env = run.init?.env ?? {}
-  expect(env.PYTHONPATH?.endsWith('/windvane')).toBe(true)
-  expect(env.PYTHONPATH!.length).toBeGreaterThan('/windvane'.length)
+  expect(env.PYTHONPATH).toMatch(/^(?:[A-Za-z]:)?\/[^\\\r\n]+$/)
   expect(env.CLAUDE_CODE_SESSION_ID).toBe(SID)
   expect(env.WINDVANE_DIR).toBe(STORE)
   expect(env.CLAUDE_PROJECT_DIR).toBe('E:\\demo\\proj')

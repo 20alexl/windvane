@@ -365,14 +365,14 @@ def _previous(project_dir: str, work_project: str, session_id: str, transcript_p
 
         dirs = _record_dirs(project_dir, work_project)
         try:
-            own, _skipped = _hook("_own_session_checkpoint")(dirs, session_id, transcript_path)
+            own, skipped = _hook("_own_session_checkpoint")(dirs, session_id, transcript_path)
         except Exception:
-            own = None
+            own, skipped = None, []
         if own:
             return own, "previous checkpoint"
         now = time.time()
         for h in ck.read_history(dirs):  # newest first
-            if h.get("kind") != "manual":
+            if h.get("kind") != "manual" or (session_id.endswith("-codex") and h in skipped):
                 continue
             if now - ck._created_ts(h) <= MANUAL_MAX_AGE_SECS:
                 return h, "project checkpoint"
@@ -452,7 +452,7 @@ def _message_file(path: str) -> str:
         return ""
 
 
-def _commit_subject(rest: str) -> str:
+def _commit_subject(rest: str, *, read_files: bool = True) -> str:
     """The subject of one ``git commit``, from the text after the word
     ``commit``: ``-m``/``--message`` (a plain string, or the first line of
     a heredoc inside ``"$(cat <<'EOF'``, or of a PowerShell here-string),
@@ -488,17 +488,17 @@ def _commit_subject(rest: str) -> str:
                     return ""
                 body = rest[hd.end():].split("\n", 1)
                 return _first_line(body[1] if len(body) > 1 else "", stop=hd.group(1))
-            return _message_file(target)
+            return _message_file(target) if read_files else ""
     return ""
 
 
-def commit_subjects(command: str) -> list:
+def commit_subjects(command: str, *, read_files: bool = True) -> list:
     """Every git commit's subject in one shell command (``git commit-tree``
     and a commit with no readable message are skipped)."""
     out = []
     for m in _GIT_COMMIT.finditer(str(command or "")):
         try:
-            subj = _commit_subject(command[m.end():])
+            subj = _commit_subject(command[m.end():], read_files=read_files)
         except Exception:
             subj = ""
         if subj:
@@ -532,6 +532,11 @@ def _is_compaction(d: dict) -> bool:
     return bool(d.get("isCompactSummary")) or (d.get("type") == "system" and d.get("subtype") == "compact_boundary")
 
 
+def empty_transcript() -> dict:
+    return {"files": [], "open_tasks": [], "done_tasks": [], "current_task": "", "commits": [],
+            "first_prompt": "", "last_text": "", "completed": [], "compacted": False, "earliest": 0.0}
+
+
 def read_transcript(transcript_path: str, since: float = 0.0) -> dict:
     """What the live chain records: edits, tasks, commits, the first typed
     prompt and the last assistant text, whether a compaction happened, and
@@ -539,8 +544,7 @@ def read_transcript(transcript_path: str, since: float = 0.0) -> dict:
     commit made before ``since`` (epoch seconds; the previous checkpoint's
     creation) is not this record's news and is left out of ``completed``;
     open tasks, edits and the texts are read whatever their time."""
-    out: dict = {"files": [], "open_tasks": [], "done_tasks": [], "current_task": "", "commits": [],
-                 "first_prompt": "", "last_text": "", "completed": [], "compacted": False, "earliest": 0.0}
+    out = empty_transcript()
     if not transcript_path:
         return out
     try:
@@ -710,17 +714,33 @@ def draft_with_context(project_dir: str, session_id: str, transcript_path: str, 
     st = state if isinstance(state, dict) else {}
     rec: dict = {f: ("" if f in STRING_FIELDS else []) for f in FIELDS}
     src: dict = {}
+    plan_at = None
     ctx: dict = {}
     work_project = project_dir
     try:
         work_project = work_project_of(project_dir, st)
-        prev, prev_src = _previous(project_dir, work_project, session_id, transcript_path)
+        from windvane.checkpoints import session_host
+
+        codex = session_host(session_id) == "codex"
+        prev, prev_src = _previous(project_dir, work_project, session_id, "" if codex else transcript_path)
         # Completed since the previous record of this session: what closed
         # before it was its news, and is already in its completed list.
         since = 0.0
         if prev_src == "previous checkpoint":
             since = float(prev.get("created") or prev.get("created_at") or prev.get("timestamp") or 0.0)
-        tr = read_transcript(transcript_path, since)
+        if codex:
+            from windvane.codex import draft_inputs
+
+            path = transcript_path or (st.get("run") or {}).get("codex_transcript_path", "")
+            tr = draft_inputs.read_transcript(path, session_id, project_dir, st, since)
+            plan_at = tr.get("plan_at")
+            if tr.get("tests"):
+                count, passed = tr["tests"]
+                st = dict(st, test_runs_this_session=count, last_test_passed=passed)
+            if tr["incomplete"]:
+                src["history"] = "partial rollout" if path else "hooks only"
+        else:
+            tr = read_transcript(transcript_path, since)
         if str(last_text or "").strip():
             tr["last_text"] = str(last_text)
         ctx = _session_context(work_project)
@@ -738,7 +758,11 @@ def draft_with_context(project_dir: str, session_id: str, transcript_path: str, 
         extra = _state_completed(st)
         completed = _dedupe(completed + extra)
         done_norm = [_norm(s) for s in completed]
-        carried_all = [s for s in (_pick(prev, "next_steps", "pending_steps") if own else [])
+        # A revised Codex plan supersedes pending steps from the recorder.
+        # Steps the user supplied explicitly still carry across saves.
+        drafted = (prev.get("metadata") or {}).get("drafted_fields") or []
+        replace = tr.get("has_plan") and ("pending_steps" in drafted or prev.get("trigger") == "compact_now")
+        carried_all = [s for s in (_pick(prev, "next_steps", "pending_steps") if own and not replace else [])
                        if _norm(s) not in _TRIVIAL and not _closes(s, done_norm)]
         said = [s for s in carried_all if _said_done(s, sentences)]
         if said or reply_done:
@@ -789,7 +813,7 @@ def draft_with_context(project_dir: str, session_id: str, transcript_path: str, 
         # "next" list when the task list names nothing (a session that keeps
         # no task list still ends its reply with what is next).
         carried = [s for s in carried_all if s not in said]
-        from_reply = reply_next if not tr["open_tasks"] else []
+        from_reply = reply_next if not tr["open_tasks"] and not tr.get("has_plan") else []
         pending = _dedupe(list(tr["open_tasks"]) + from_reply + carried)
         if pending:
             rec["pending_steps"] = pending
@@ -818,9 +842,13 @@ def draft_with_context(project_dir: str, session_id: str, transcript_path: str, 
         if tr["current_task"]:
             rec["current_step"] = tr["current_task"]
             src["current_step"] = "task list"
-        elif closing and _NEXT_CUE.search(closing):
+        elif closing and not tr.get("has_plan") and _NEXT_CUE.search(closing):
             rec["current_step"] = closing
             src["current_step"] = "closing reply"
+        if tr.get("has_plan"):
+            # An empty plan value can deliberately retire a drafted step.
+            src.setdefault("current_step", "task list")
+            src.setdefault("pending_steps", "task list")
 
         decisions = _items(ctx.get("decisions"))
         if decisions:
@@ -829,6 +857,8 @@ def draft_with_context(project_dir: str, session_id: str, transcript_path: str, 
     except Exception:
         pass
     rec["metadata"] = {"draft": True, "draft_sources": src, "project_path": work_project}
+    if plan_at is not None:
+        rec["metadata"]["codex_plan_at"] = plan_at
     return rec, ctx
 
 
@@ -843,7 +873,7 @@ def draft(project_dir: str, session_id: str, transcript_path: str, state: dict) 
         return rec
 
 
-def ring_record(record: dict, session_id: str = "", trigger: str = "bank") -> dict:
+def ring_record(record: dict, session_id: str = "", trigger: str = "bank", *, turn_id: str = "") -> dict:
     """The draft in the ring's vocabulary. The hooks' banks (the PreCompact
     hook, the stop hook) are automatic entries: they contend for the ``latest``
     pointer only. A ``compact_now`` bank is deliberate (the model asked for
@@ -851,6 +881,9 @@ def ring_record(record: dict, session_id: str = "", trigger: str = "bank") -> di
     displaces a fresh ``latest``, and the compaction banner restores it as the
     session's own newest checkpoint."""
     md = record.get("metadata") or {}
+    metadata = {"draft": True, "draft_sources": dict(md.get("draft_sources") or {})}
+    if turn_id and session_id.endswith("-codex"):
+        metadata["codex_turn_id"] = turn_id
     return {
         "created": time.time(),
         "kind": "manual" if trigger == "compact_now" else "auto",
@@ -867,7 +900,7 @@ def ring_record(record: dict, session_id: str = "", trigger: str = "bank") -> di
         "context_needed": list(record.get("handoff_context_needed") or []),
         "decisions": list(record.get("key_decisions") or []),
         "summary": record.get("handoff_summary", ""),
-        "metadata": {"draft": True, "draft_sources": dict(md.get("draft_sources") or {})},
+        "metadata": metadata,
     }
 
 
@@ -914,6 +947,8 @@ def session_inputs(session_id: str = "") -> tuple:
     if not isinstance(state, dict):
         state = {}
     run = state.get("run")
+    if sid.endswith("-codex"):
+        return sid, state, str((run or {}).get("codex_transcript_path") or "") if isinstance(run, dict) else ""
     tp = str((run if isinstance(run, dict) else {}).get("transcript_path") or "")
     if not tp and sid:
         try:
@@ -926,13 +961,13 @@ def session_inputs(session_id: str = "") -> tuple:
     return sid, state, tp
 
 
-def bank(record: dict, session_id: str, trigger: str = "bank") -> dict:
+def bank(record: dict, session_id: str, trigger: str = "bank", *, turn_id: str = "") -> dict:
     """Write the draft to the ring as the PreCompact hook does; the ring
     entry written. Raises OSError when a ring took nothing, so the caller does
     not count it as banked."""
     from windvane import checkpoints as ck
 
-    entry = ring_record(record, session_id, trigger)
+    entry = ring_record(record, session_id, trigger, turn_id=turn_id)
     wp = entry["project_path"]
     # Where the repo stands, as a save records it: the restore then says how
     # far it moved, in the checkout the session works in.
@@ -1026,10 +1061,16 @@ def merge_into_deliberate(saved: dict, record: dict) -> tuple:
     string the model wrote stays. ``(saved, [])`` when nothing changes."""
     md = dict(saved.get("metadata") or {})
     drafted = {str(f) for f in (md.get("drafted_fields") or [])}
+    has_plan = "codex_plan_at" in (record.get("metadata") or {})
     out = dict(saved)
     refreshed: list = []
     for f in FIELDS:
         new = record.get(f)
+        if (has_plan and not new and f in ("current_step", "pending_steps")
+                and f in drafted and _saved_value(saved, f)):
+            out[f] = "" if f == "current_step" else []
+            refreshed.append(f)
+            continue
         if f in STRING_FIELDS:
             new = " ".join(str(new or "").split())
             cur = " ".join(str(_saved_value(saved, f) or "").split())
@@ -1061,7 +1102,7 @@ def merge_into_deliberate(saved: dict, record: dict) -> tuple:
         return saved, []
     # The entry carries each list under both names, as a compact_now bank does.
     for twin, f in _RING_TWINS.items():
-        out[f] = out[twin] = list(out.get(f) or _saved_value(saved, f) or [])
+        out[f] = out[twin] = list(out[f] if f in refreshed else (out.get(f) or _saved_value(saved, f) or []))
     out["summary"] = out.get("handoff_summary") or saved.get("summary") or out.get("task_description") or ""
     md["drafted_fields"] = sorted(drafted)
     md["refreshed"] = {"at": time.time(), "fields": list(refreshed)}
@@ -1087,11 +1128,15 @@ def refresh_deliberate(record: dict, project_dir: str, session_id: str, transcri
         ps = _p.pressure_state(st)
         at_save = ps.get("edits_at_manual_checkpoint")
         edits = int(st.get("edits_total") or 0)
-        if not turn_saved and (at_save is None or edits <= int(at_save or 0)):
+        # A Codex plan can close work without another file edit.
+        plan_at = (record.get("metadata") or {}).get("codex_plan_at", 0)
+        plan_changed = plan_at > float(ps.get("last_manual_checkpoint_at") or 0)
+        if not turn_saved and not plan_changed and (at_save is None or edits <= int(at_save or 0)):
             return None
         work_project = work_project_of(project_dir, st)
         dirs = _record_dirs(project_dir, work_project)
-        own, _skipped = _hook("_own_session_checkpoint")(dirs, session_id, transcript_path)
+        branch_path = "" if session_id.endswith("-codex") else transcript_path
+        own, _skipped = _hook("_own_session_checkpoint")(dirs, session_id, branch_path)
         ps["edits_at_manual_checkpoint"] = edits
         if not own or not own.get("task_id") or own.get("trigger") == "compact_now":
             return None

@@ -627,13 +627,13 @@ def ensure_structure(project_dir: str, today: Optional[str] = None) -> list:
     return created
 
 
-def run_at_session_start(project_dir: str) -> list:
+def run_at_session_start(project_dir: str, *, scaffold: bool = True) -> list:
     """Seed the rules and create the structure per the settings; return the
     banner lines. Called on a fresh session start."""
     from windvane.config import knob
 
     lines: list = []
-    if knob("structure", project_dir):
+    if scaffold and knob("structure", project_dir):
         created = ensure_structure(project_dir)
         if created:
             lines.append(

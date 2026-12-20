@@ -152,6 +152,37 @@ def test_a_daemon_too_old_to_know_the_hook_leaves_it_to_run_here(client, tmp_pat
         srv.close()
 
 
+def test_a_codex_prompt_runs_locally_when_an_older_daemon_refuses_it(tmp_path, monkeypatch):
+    from windvane.codex import hooks
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_bytes(b"[project]\n")
+    srv, t, got = _fake_daemon(tmp_path, {"error": "unsupported hook_event 'codex_prompt_json'"})
+    try:
+        with monkeypatch.context() as patch:
+            patch.setenv("WINDVANE_LIVE_MINE", "0")
+            patch.setenv("WINDVANE_DEFAULT_RULES", "0")
+            patch.setenv("WINDVANE_EARLY_COMPACTION", "35%")
+            patch.setenv("WINDVANE_CHECKPOINT_CADENCE", "25")
+            patch.setenv("WINDVANE_BUDGET_SEVEN_DAY_PCT", "85")
+            patch.setenv("WINDVANE_STALL_TURNS", "5")
+            patch.delenv("WINDVANE_RESULT_BUDGET", raising=False)
+            answer = hooks.handle({"hook_event_name": "UserPromptSubmit", "session_id": "main",
+                                   "cwd": str(project), "prompt": "Check the project"})
+    finally:
+        t.join(5)
+        srv.close()
+    assert got[0]["hook_event"] == "codex_prompt_json"
+    assert got[0]["env"].get("WINDVANE_EARLY_COMPACTION") == "35%"
+    assert got[0]["env"].get("WINDVANE_CHECKPOINT_CADENCE") == "25"
+    assert got[0]["env"].get("WINDVANE_BUDGET_SEVEN_DAY_PCT") == "85"
+    assert got[0]["env"].get("WINDVANE_STALL_TURNS") == "5"
+    block = json.loads(answer)["hookSpecificOutput"]
+    assert block["hookEventName"] == "UserPromptSubmit"
+    assert "windvane session auto-started" in block["additionalContext"]
+
+
 @pytest.mark.parametrize("hook_type", GUARDS)
 def test_a_guard_whose_reply_was_lost_runs_here(client, tmp_path: Path, hook_type):
     """A guard's answer is its output: without one the call it should have
@@ -228,6 +259,12 @@ def test_each_event_waits_inside_its_own_budget(client, tmp_path: Path, monkeypa
         for row in rows:
             for hook in row["hooks"]:
                 budgets[hook["command"].rsplit(" ", 1)[-1]] = hook["timeout"]
+    codex = json.loads((Path(__file__).resolve().parents[1] / "codex" / "hooks.json").read_bytes())
+    for event, name in (("codex_prompt_json", "UserPromptSubmit"), ("codex_pre_tool_json", "PreToolUse"),
+                        ("codex_post_tool_json", "PostToolUse")):
+        budgets[event] = codex["hooks"][name][0]["hooks"][0]["timeout"]
+        assert event in client.DAEMON_EVENTS
+    assert "codex_pre_tool_json" in client.GUARDS
     waits = {}
 
     class Sock:
@@ -276,7 +313,7 @@ def test_one_round_trip_prints_the_daemons_output(client, tmp_path: Path, monkey
     req = got[0]
     assert req["token"] == TOKEN  # the daemon refuses a request without its token
     assert req["hook_event"] == "prompt_json" and req["stdin"] == '{"prompt": "hi"}'
-    assert set(req["env"]) == set(client.SESSION_ENV)
+    assert set(req["env"]) == set(client.SESSION_ENV) - set(client.CODEX_MARKS)
     assert req["env"]["CLAUDE_PROJECT_DIR"] == "/proj" and req["env"]["WINDVANE_AUTONOMY"] == "1"
 
 

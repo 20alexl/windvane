@@ -590,7 +590,8 @@ def test_an_automatic_bank_that_failed_raises_so_it_is_not_counted_as_banked(tmp
     _write_fails_in(monkeypatch, ring)
     record = {"task_description": "t", "current_step": "s", "completed_steps": [], "pending_steps": ["n"],
               "files_involved": ["a.py"], "handoff_summary": "note", "project_path": str(project)}
-    monkeypatch.setattr(draft, "ring_record", lambda r, _s, _t: {**r, "kind": "manual", "summary": "note"})
+    monkeypatch.setattr(draft, "ring_record",
+                        lambda r, _s, _t, *, turn_id="": {**r, "kind": "manual", "summary": "note"})
     with pytest.raises(OSError):
         draft.bank(record, "session", trigger="stop")
 

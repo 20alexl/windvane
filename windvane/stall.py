@@ -534,12 +534,16 @@ def _since(st: dict) -> str:
     return f"last change {mins:.0f} min ago" if mins >= 1 else "last change under a minute ago"
 
 
-def strike_text(strike: int, turns: int, st: dict, bearings: Optional[list[str]] = None, project_dir: str = "") -> str:
+def strike_text(strike: int, turns: int, st: dict, bearings: Optional[list[str]] = None,
+                project_dir: str = "", *, codex: bool = False) -> str:
     cap = strike_cap(project_dir)
     decay_k = decay_turns(project_dir)
     head = f"<windvane-stall>Strike {strike} of {cap}: {turns} turns with tool use and no effect"
     head += f" -- no file changed, no test status changed, nothing committed ({_since(st)})."
-    if strike <= 1:
+    if codex and strike <= 1:
+        body = (" If this is research, name what you still need to learn. Otherwise change the approach "
+                "or save a checkpoint and report the blocker instead of polling.")
+    elif strike <= 1:
         body = (
             " If this is research, fine; say what you are looking for. If you are "
             "re-reading or re-running the same thing waiting for it to change, stop: "
@@ -566,7 +570,8 @@ def strike_text(strike: int, turns: int, st: dict, bearings: Optional[list[str]]
     return text
 
 
-def nudge(state: dict, bearings: Optional[list[str]] = None, project_dir: str = "") -> tuple[str, bool]:
+def nudge(state: dict, bearings: Optional[list[str]] = None, project_dir: str = "",
+          *, codex: bool = False) -> tuple[str, bool]:
     """Deliver a staged strike once. Returns (text, state_changed).
 
     The text is autonomy mode only: in an attended session the staged strike
@@ -579,7 +584,8 @@ def nudge(state: dict, bearings: Optional[list[str]] = None, project_dir: str = 
     st["pending"] = None
     if not autonomy_on(state, project_dir):
         return "", True
-    return strike_text(int(p.get("strike", 1)), int(p.get("turns", STALL_TURNS)), st, bearings, project_dir), True
+    return strike_text(int(p.get("strike", 1)), int(p.get("turns", STALL_TURNS)), st,
+                       bearings, project_dir, codex=codex), True
 
 
 # ---------------------------------------------------------------------------
@@ -651,6 +657,12 @@ def _halt_cause(h: dict) -> str:
         f"for {h.get('strikes', STRIKE_CAP) * stall_turns()} turns "
         f"(halted at turn {h.get('turn', '?')})"
     )
+
+
+def codex_halt_text(session_id: str) -> str:
+    return ("Windvane has halted this run. Use the checkpoint tool to save the task, the last change "
+            "and the blocker. Then stop. Only a person should release this run with "
+            f"`python -m windvane.stall release {session_id}`.")
 
 
 def deny_reason(state: dict, tool_name: str) -> str:

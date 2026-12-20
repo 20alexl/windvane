@@ -161,6 +161,43 @@ def test_the_content_extractors(tmp_path: Path):
 # ── the session index ────────────────────────────────────────────────────
 
 
+def test_claude_discovery_and_all_counts_stay_the_same_alongside_codex(tmp_path, monkeypatch):
+    from dataclasses import asdict
+    from windvane.codex.session import session_key
+    from windvane.mining import jsonl_reader as reader, session_index
+    from windvane.store import MemoryStore
+
+    project = tmp_path / "work"
+    project.mkdir()
+    claude = tmp_path / "transcripts"
+    claude.mkdir()
+    client = tmp_path / "client"
+    sessions = client / "sessions"
+    sessions.mkdir(parents=True)
+    monkeypatch.setenv("CODEX_HOME", str(client))
+    monkeypatch.setattr(reader, "resolve_jsonl_dir", lambda path: claude)
+    sid = _sid()
+    file = claude / f"{sid}.jsonl"
+    file.write_bytes(("\n".join((_user("Check the widget", sid), _assistant("Ready", sid),
+                                _result("Failed", sid, is_error=True))) + "\n").encode())
+    MemoryStore(storage_dir=str(tmp_path / "store")).register_project(str(project))
+    before = session_index.build_project_index(str(project))
+    expected = asdict(session_index.build_index_for_session(file))
+    assert before.sessions == {sid: expected}
+    assert expected["user_message_count"] == 2 and expected["prompt_count"] == 1
+    assert expected["message_count"] == 3 and expected["error_count"] == 1
+    records = [
+        {"type": "session_meta", "payload": {"id": sid, "cwd": str(project)}},
+        {"type": "event_msg", "payload": {"type": "user_message", "message": "A different task"}},
+    ]
+    (sessions / "rollout-copy.jsonl").write_bytes(b"".join(json.dumps(r).encode() + b"\n" for r in records))
+    both = session_index.build_project_index(str(project))
+    assert reader.get_session_files(str(project)) == [file]
+    assert both.sessions[sid] == expected and both.get_session_count() == 2
+    assert both.sessions[session_key(sid)]["prompt_count"] == 1
+    assert both.get_total_messages() == 4
+
+
 def test_the_session_index_persists_and_skips_what_it_saw(tmp_path: Path):
     f = _session(tmp_path, n=5)
     meta = build_index_for_session(f)
@@ -510,6 +547,44 @@ def test_an_inherited_index_ranks_hits_that_name_the_sub_project_first(tmp_path:
     spoke = search.search_sessions("/w/windvane", "alias store sqlite", **kw)
     assert [h.chunk_text.rsplit(" ", 1)[-1] for h in spoke] == ["windvane", "hub"]
     assert spoke[0].score > spoke[1].score
+
+
+def test_each_identical_claude_decision_has_its_own_redacted_context(tmp_path: Path, monkeypatch):
+    from windvane.store import MemoryStore
+
+    project = tmp_path / "project"
+    project.mkdir()
+    directory = MemoryStore().register_project(str(project))
+    profile = tmp_path / "profile"
+    transcripts = profile / "projects" / path_to_dir_name(str(project))
+    transcripts.mkdir(parents=True)
+    sid = _sid()
+    decision = "Keep the checksum table."
+    secret = "s" * 28
+    rows = [
+        _user(decision, sid),
+        _assistant(f"First pass. password={secret}", sid),
+        *[_user("Continue.", sid) for _ in range(6)],  # Keep the two context windows apart.
+        _user(decision, sid, 1),
+        _assistant("Second pass.", sid),
+    ]
+    transcript = transcripts / f"{sid}.jsonl"
+    transcript.write_bytes(("\n".join(rows) + "\n").encode())
+    chunks, _, _ = search._scan_session_chunks(transcripts, sid, {"jsonl_file": transcript.name}, {})
+    index = {"chunks": [asdict(chunk) for chunk in chunks]}
+    (directory / "session_embeddings_index.json").write_bytes(json.dumps(index).encode())
+
+    with monkeypatch.context() as patch:
+        patch.setenv("CLAUDE_CONFIG_DIR", str(profile))
+        patch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+        hits = search.find_decision(str(project), "checksum")
+    assert [hit.chunk_text for hit in hits] == [decision, decision]
+    assert secret not in str(hits)
+    replies = [
+        [line for line in hit.surrounding if line.startswith("[assistant]")]
+        for hit in sorted(hits, key=lambda hit: hit.timestamp)
+    ]
+    assert replies == [["[assistant] First pass. password=[redacted]"], ["[assistant] Second pass."]]
 
 
 def _git_repo_with_a_reason(tmp_path: Path) -> Path:

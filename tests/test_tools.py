@@ -429,6 +429,49 @@ def test_mine_names_an_absent_module(warm, proj):
             assert out["isError"] is True and module in out["text"], (op, out)
 
 
+def test_mine_reads_only_the_selected_store(warm, proj, monkeypatch):
+    from windvane.mining import search, session_index
+
+    reads = []
+
+    def record(project_path, *, windvane_storage_dir, **kwargs):
+        reads.append((project_path, windvane_storage_dir))
+        return []
+
+    with monkeypatch.context() as patch:
+        for name in ("search_sessions", "find_decision", "find_file_discussions"):
+            patch.setattr(search, name, record)
+        patch.setattr(session_index, "resolve_project_index", record)
+        for operation in ("search", "decisions", "replay", "status"):
+            assert not call(warm, "mine", proj, operation=operation)["isError"]
+    assert len(reads) == 4
+    assert all(Path(p) == proj and Path(store) == warm.store.storage_dir for p, store in reads)
+
+
+def test_mine_struggles_reads_the_same_store_as_the_session_index(tmp_path, warm, proj, monkeypatch):
+    from windvane.mining.session_index import SessionMeta, get_or_create_index
+
+    edited = proj / "worker.py"
+    edited.touch()
+    directory = warm.store.register_project(str(proj))
+    index = get_or_create_index(directory)
+    for sid in ("first", "second"):
+        index.update_session(SessionMeta(session_id=sid, files_edited=[str(edited)]))
+    index.save()
+    extractions = directory / "extractions"
+    extractions.mkdir()
+    mistake = {"session_id": "first", "mistakes": [{"related_files": [str(edited)]}]}
+    (extractions / "first.json").write_bytes(json.dumps(mistake).encode())
+
+    # Neither the working directory nor the current default holds the warm store's data.
+    with monkeypatch.context() as patch:
+        patch.chdir(tmp_path)
+        patch.setenv("WINDVANE_DIR", str(tmp_path / "other"))
+        out = call(warm, "mine", proj, operation="struggles")
+    assert not out["isError"]
+    assert f"{edited}: Edited in 2 sessions, errors traced to it in 1" in out["text"]
+
+
 def test_mine_reads_the_session_index_when_present(warm, proj):
     pytest.importorskip("windvane.mining.session_index")
     pytest.importorskip("windvane.mining.patterns")

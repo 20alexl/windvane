@@ -41,6 +41,7 @@ from windvane.events.common import (
     emit_context,
     get_project_dir,
     get_project_memory_dir,
+    is_codex,
     load_state,
     record_file_edit,
     save_state,
@@ -688,9 +689,10 @@ def _hook_bash(project_dir: str) -> None:
         try:
             from windvane import stall as _stall
 
-            _sst = load_state()
-            _stall.note_tool(_sst, "Bash", data.get("tool_input"), data.get("tool_response"))
-            save_state(_sst)
+            if not (is_codex() and data.get("codex_closed_turn")):
+                _sst = load_state()
+                _stall.note_tool(_sst, "Bash", data.get("tool_input"), data.get("tool_response"))
+                save_state(_sst)
         except Exception:
             pass
 
@@ -763,18 +765,22 @@ def _hook_post_edit(project_dir: str) -> None:
         try:
             from windvane import stall as _stall
 
-            _sst = load_state()
-            _stall.note_tool(
-                _sst,
-                str(data.get("tool_name") or "Edit"),
-                data.get("tool_input"),
-                data.get("tool_response"),
-            )
-            save_state(_sst)
+            if not (is_codex() and data.get("codex_closed_turn")):
+                _sst = load_state()
+                _stall.note_tool(
+                    _sst,
+                    str(data.get("tool_name") or "Edit"),
+                    data.get("tool_input"),
+                    data.get("tool_response"),
+                )
+                save_state(_sst)
         except Exception:
             pass
-        file_path = data.get("tool_input", {}).get("file_path", "")
-        if file_path:
+        # One Codex patch can touch several files but counts as one tool.
+        paths = data.get("paths") if is_codex() else None
+        for file_path in paths or [data.get("tool_input", {}).get("file_path", "")]:
+            if not file_path:
+                continue
             project_dir = get_project_dir(file_path)
             _auto_record_edit(file_path, "auto-tracked")
 
@@ -923,6 +929,10 @@ def _hook_tool_failure(project_dir: str) -> None:
                     f"Edit failed on {file_name}: {error_msg[:200]}",
                 )
                 lines.append(f"Edit failure on {file_name} tracked")
+        elif is_codex() and error_msg:
+            dejavu = _error_dejavu(project_dir, error_msg)
+            if dejavu:
+                lines.append(dejavu)
 
         # No nag, no counter -- if auto-log didn't capture it, it wasn't
         # worth tracking. Only emit the tag when something was tracked.

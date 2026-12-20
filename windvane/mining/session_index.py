@@ -1,19 +1,21 @@
 """
-Session Index — incremental index of Claude Code session logs.
+Session Index — incremental index of Claude Code and Codex session logs.
 
 Tracks per-session metadata (files edited, tools used, timestamps, summary)
-with byte-offset cursors for incremental processing. Never re-processes
-already-indexed data.
+with byte-offset cursors for Claude. Changed Codex rollouts are rebuilt
+individually because a newly appended record can rewind an earlier turn.
 
 Storage: ~/.windvane/projects/<hash>/session_index.json
 """
 
+from copy import copy
 import json
 import time
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Optional
 
+from windvane.config import store_dir
 from windvane.mining.jsonl_reader import (
     get_session_files,
     iter_messages,
@@ -82,16 +84,31 @@ def build_index_for_session(
         file_size_bytes=jsonl_path.stat().st_size,
     )
 
+    canary_stats: dict[str, int] = {}
+    rows = iter_messages(jsonl_path, start_offset=start_offset, stats=canary_stats)
+    _summarize(meta, (msg for _, msg in rows))
+    meta.line_count = canary_stats.get("lines", 0)
+    meta.parse_failures = canary_stats.get("parse_failures", 0)
+    meta.known_type_count = canary_stats.get("known_types", 0)
+    meta.processed_offset = jsonl_path.stat().st_size
+
+    # Count subagents (metadata only — fast, no JSONL parsing)
+    subagents_dir = jsonl_path.parent / jsonl_path.stem / "subagents"
+    if subagents_dir.exists():
+        meta.subagent_count = len(list(subagents_dir.glob("*.meta.json")))
+    return meta
+
+
+def _summarize(meta: SessionMeta, messages, *, codex: bool = False) -> None:
     files_edited = set()
     tools_used: dict[str, int] = {}
-    last_offset = start_offset
-    canary_stats: dict[str, int] = {}
-
-    for offset, msg in iter_messages(
-        jsonl_path, start_offset=start_offset, stats=canary_stats
-    ):
-        last_offset = offset
+    for msg in messages:
         msg_type = msg.get("type", "")
+        if codex and msg_type == "usage":
+            usage = msg["message"]["usage"]
+            meta.token_usage["input"] += usage.get("input_tokens", 0)
+            meta.token_usage["output"] += usage.get("output_tokens", 0)
+            continue
         meta.message_count += 1
 
         # Capture session ID and timestamps
@@ -177,21 +194,6 @@ def build_index_for_session(
 
     meta.files_edited = sorted(files_edited)
     meta.tools_used = tools_used
-    meta.line_count = canary_stats.get("lines", 0)
-    meta.parse_failures = canary_stats.get("parse_failures", 0)
-    meta.known_type_count = canary_stats.get("known_types", 0)
-    # Store file size as processed offset to indicate "fully processed"
-    meta.processed_offset = jsonl_path.stat().st_size
-
-    # Count subagents (metadata only — fast, no JSONL parsing)
-    session_dir = jsonl_path.parent / jsonl_path.stem
-    subagents_dir = session_dir / "subagents"
-    if subagents_dir.exists():
-        meta_files = list(subagents_dir.glob("*.meta.json"))
-        if meta_files:
-            meta.subagent_count = len(meta_files)
-
-    return meta
 
 
 class SessionIndex:
@@ -207,8 +209,23 @@ class SessionIndex:
     def __init__(self, index_path: Path):
         self._path = index_path
         self._data: dict = {"version": self.VERSION, "sessions": {}}
+        self._unfiltered: dict[str, dict] | None = None
         self._dirty = False
         self._load()
+
+    def view(self, exclude=()) -> "SessionIndex":
+        """Copy the session mapping. A filtered reader may later save an update,
+        so retain the excluded rows separately for that write."""
+        result = copy(self)
+        visible = self.sessions.copy()
+        if self._unfiltered is not None or exclude:
+            # Retain the original ordering as well. It breaks ties between
+            # equal-scoring hits and is part of the postings cache key.
+            result._unfiltered = (self._unfiltered or {}) | visible
+        for sid in exclude:
+            visible.pop(sid)
+        result._data = dict(self._data, sessions=visible)
+        return result
 
     def _load(self):
         """Load index from disk."""
@@ -224,7 +241,10 @@ class SessionIndex:
             return
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
+        data = self._data
+        if self._unfiltered is not None:
+            data = dict(data, sessions=self._unfiltered | self.sessions)
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
         tmp.replace(self._path)
         self._dirty = False
 
@@ -249,7 +269,7 @@ class SessionIndex:
 
         # Find session entry by filename
         for sid, meta in self.sessions.items():
-            if meta.get("jsonl_file") == jsonl_path.name:
+            if meta.get("source") != "codex" and meta.get("jsonl_file") == jsonl_path.name:
                 stored_size = meta.get("file_size_bytes", 0)
                 stored_offset = meta.get("processed_offset", 0)
 
@@ -269,10 +289,16 @@ class SessionIndex:
         self._data.setdefault("sessions", {})[meta.session_id] = asdict(meta)
         self._dirty = True
 
+    def drop_session(self, sid: str) -> None:
+        if self.sessions.pop(sid, None) is not None:
+            if self._unfiltered is not None:
+                self._unfiltered.pop(sid, None)
+            self._dirty = True
+
     def get_by_jsonl_file(self, jsonl_name: str) -> Optional[dict]:
         """Find a session entry by its JSONL filename."""
         for meta in self.sessions.values():
-            if meta.get("jsonl_file") == jsonl_name:
+            if meta.get("source") != "codex" and meta.get("jsonl_file") == jsonl_name:
                 return meta
         return None
 
@@ -485,9 +511,42 @@ def merge_session_meta(existing: dict, tail: SessionMeta) -> SessionMeta:
     return tail
 
 
+def _index_codex(index: SessionIndex, project: str, sources: dict) -> None:
+    for sid, old in list(index.sessions.items()):
+        if old.get("source") == "codex" and sid not in sources:
+            index.drop_session(sid)
+    if not sources:
+        return
+
+    from windvane.codex.accounting import indexed
+    from windvane.mining.search import write_codex_previews
+    from windvane.mining.sources import snapshot
+
+    for sid, source in sources.items():
+        old = index.get_session(sid)
+        if old and (old.get("source") != "codex" or
+                    ("codex_usage" in old and old.get("revision") == source.revision)):
+            continue
+        ref = dict(session_id=sid, jsonl_file=source.jsonl_file, revision=source.revision, source="codex")
+        rollout = snapshot(ref, project)
+        if not rollout:
+            index.drop_session(sid)
+            continue
+        meta = SessionMeta(session_id=sid, jsonl_file=source.jsonl_file, git_branch=rollout.meta.get("branch", ""),
+                           processed_offset=rollout.offset, file_size_bytes=source.size)
+        _summarize(meta, rollout.rows, codex=True)
+        usage = indexed(rollout.rows)
+        if usage is not None:
+            meta.token_usage = {k: usage[k] for k in ("input", "output")}
+        write_codex_previews(index._path.parent, ref, rollout.rows)
+        index.update_session(meta)
+        index.sessions[sid].update(ref, incomplete=rollout.incomplete, rewound=rollout.rewound, codex_usage=usage)
+        del rollout
+
+
 def build_project_index(
     project_path: str,
-    windvane_storage_dir: str = "~/.windvane",
+    windvane_storage_dir: str = "",
 ) -> Optional[SessionIndex]:
     """
     Build/update the session index for a project.
@@ -498,17 +557,21 @@ def build_project_index(
     from windvane.mining.jsonl_reader import resolve_jsonl_dir
 
     jsonl_dir = resolve_jsonl_dir(project_path)
-    if not jsonl_dir:
-        return None
 
     # Get windvane project dir from manifest
-    storage = Path(windvane_storage_dir).expanduser()
+    storage = Path(windvane_storage_dir).expanduser() if windvane_storage_dir else store_dir()
+    try:
+        from windvane.mining.sources import discover
+
+        sources = discover(project_path, storage)
+    except Exception:
+        sources = None  # An unavailable home is different from an empty one.
     manifest_path = storage / "manifest.json"
-    if not manifest_path.exists():
+    if not manifest_path.exists() and not sources:
         return None
 
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
     except (json.JSONDecodeError, OSError):
         return None
 
@@ -518,17 +581,20 @@ def build_project_index(
         norm_path = norm_path[0].lower() + norm_path[1:]
 
     projects = manifest.get("projects", {})
-    if norm_path not in projects:
-        return None
+    if norm_path in projects:
+        project_dir = storage / "projects" / projects[norm_path]["hash"]
+    elif sources:
+        from windvane.store import MemoryStore
 
-    hash_id = projects[norm_path]["hash"]
-    project_dir = storage / "projects" / hash_id
+        project_dir = MemoryStore(storage_dir=str(storage)).register_project(project_path)
+    else:
+        return None
     project_dir.mkdir(parents=True, exist_ok=True)
 
     index = get_or_create_index(project_dir)
 
     # Process each session file
-    session_files = list(jsonl_dir.glob("*.jsonl"))
+    session_files = list(jsonl_dir.glob("*.jsonl")) if jsonl_dir else []
     for jsonl_path in session_files:
         needs_work, start_offset = index.needs_processing(jsonl_path)
         if not needs_work:
@@ -544,13 +610,26 @@ def build_project_index(
                 meta = merge_session_meta(existing, meta)
         index.update_session(meta)
 
+    # Isolate both a failed discovery and a partially written preview batch.
+    # Keep previous Codex rows on disk for retry but omit them from this pass.
+    codex_ids = {sid for sid, meta in index.sessions.items() if meta.get("source") == "codex"}
+    if sources is not None and (sources or codex_ids):
+        pending = index.view()
+        try:
+            _index_codex(pending, project_path, sources)
+        except Exception:
+            sources = None
+        else:
+            index = pending
     index.save()
-    return index
+    if sources is None:
+        return index.view(codex_ids) if jsonl_dir else None
+    return index if jsonl_dir or (sources and index.sessions) else None
 
 
 def resolve_project_index(
     project_path: str,
-    windvane_storage_dir: str = "~/.windvane",
+    windvane_storage_dir: str = "",
 ) -> Optional[SessionIndex]:
     """
     Find the best session index for a project, with workspace inheritance.
@@ -562,7 +641,7 @@ def resolve_project_index(
 
     Returns the index, or None if nothing found.
     """
-    storage = Path(windvane_storage_dir).expanduser()
+    storage = Path(windvane_storage_dir).expanduser() if windvane_storage_dir else store_dir()
     manifest_path = storage / "manifest.json"
     if not manifest_path.exists():
         return None
@@ -579,22 +658,26 @@ def resolve_project_index(
     if len(norm_path) >= 2 and norm_path[1] == ":":
         norm_path = norm_path[0].lower() + norm_path[1:]
 
-    # Try this project first
-    idx = _try_load_index(norm_path, projects, storage)
-    if idx and idx.get_session_count() > 0:
-        return idx
-
-    # Walk up to parent directories (workspace inheritance)
+    # Scope the direct hit too. An archive or a changed CODEX_HOME may have
+    # made its rollouts unavailable since the last indexing pass.
     current = norm_path
     while True:
+        idx = _try_load_index(current, projects, storage)
+        if idx and idx.get_session_count() > 0:
+            from windvane.mining.sources import belongs
+
+            excluded = {sid for sid, meta in idx.sessions.items()
+                        if meta.get("source") == "codex" and not belongs(meta, project_path)}
+            if excluded:
+                idx = idx.view(excluded)
+            if idx.sessions:
+                return idx
+            if current == norm_path:
+                return None  # A read through another home must not rebuild the original index.
         parent = str(Path(current).parent).replace("\\", "/")
         if parent == current:
             break
         current = parent
-
-        idx = _try_load_index(current, projects, storage)
-        if idx and idx.get_session_count() > 0:
-            return idx
 
     # Last resort: try build_project_index (scans JSONL files)
     return build_project_index(project_path, windvane_storage_dir)

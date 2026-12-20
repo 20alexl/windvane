@@ -384,6 +384,20 @@ def _schema_canary(index) -> str:
 
 
 def run_mining(project_path: str, mode: str, windvane_storage_dir: str):
+    """Keep the dedicated worker's lock, status and indirect writes in its selected store."""
+    previous = os.environ.get("WINDVANE_DIR")
+    storage = Path(windvane_storage_dir).expanduser().resolve() if windvane_storage_dir else _storage()
+    os.environ["WINDVANE_DIR"] = str(storage)
+    try:
+        _run_mining(project_path, mode, str(storage))
+    finally:
+        if previous is None:
+            os.environ.pop("WINDVANE_DIR", None)
+        else:
+            os.environ["WINDVANE_DIR"] = previous
+
+
+def _run_mining(project_path: str, mode: str, windvane_storage_dir: str):
     """
     Main mining worker. Runs in a background subprocess.
 
@@ -428,7 +442,12 @@ def run_mining(project_path: str, mode: str, windvane_storage_dir: str):
         # consumes the index, so there is nothing useful to continue with.
         from windvane.mining.session_index import build_project_index
 
-        index = build_project_index(project_path, windvane_storage_dir)
+        if mode == "codex":
+            from windvane.codex.history import refresh_index
+
+            index, batch = refresh_index(project_path, Path(windvane_storage_dir))
+        else:
+            index = build_project_index(project_path, windvane_storage_dir)
 
         if not index:
             _write_status(
@@ -449,7 +468,7 @@ def run_mining(project_path: str, mode: str, windvane_storage_dir: str):
         # too: extraction skips already-seen sessions and re-extracts grown
         # ones, so mid-session runs only pay for the active session's tail.
         extraction_count = 0
-        if mode in ("post_session", "bootstrap", "full", "live"):
+        if mode in ("post_session", "bootstrap", "full", "live") or (mode == "codex" and batch.sessions):
             _phase_status("extracting", sessions_indexed=sessions_count)
             try:
                 from windvane.mining.extractors import run_extraction_pipeline
@@ -459,7 +478,7 @@ def run_mining(project_path: str, mode: str, windvane_storage_dir: str):
                 # session-end run takes every one.
                 extraction_count = run_extraction_pipeline(
                     project_path,
-                    index,
+                    batch if mode == "codex" else index,
                     windvane_storage_dir,
                     min_growth=LIVE_MIN_GROWTH if mode == "live" else 1,
                     growth_fraction=LIVE_GROWTH_FRACTION if mode == "live" else 0.0,
@@ -495,6 +514,14 @@ def run_mining(project_path: str, mode: str, windvane_storage_dir: str):
         # Phase 3: Generate embeddings (incremental -- watermarks mean only
         # the new transcript tail embeds, so it is cheap to refresh every
         # session end and every live tick)
+        if mode == "codex" and batch.sessions:
+            from windvane.codex import vectors
+
+            _phase_status("embedding")
+            try:
+                vectors.build(batch._path.parent, project_path, batch)
+            except Exception as e:
+                phase_errors["embedding"] = str(e)[:200]
         if mode in ("post_session", "embed", "bootstrap", "full", "live"):
             _phase_status("embedding")
             try:
@@ -509,7 +536,7 @@ def run_mining(project_path: str, mode: str, windvane_storage_dir: str):
         # Phase 4: Pattern detection -- run every session end so the session-start
         # "recurring errors / struggles" banner stays current instead of frozen at
         # the one-time bootstrap (cheap: aggregates the already-built index)
-        if mode in ("post_session", "bootstrap", "full"):
+        if mode in ("post_session", "bootstrap", "full") or (mode == "codex" and batch.sessions):
             _phase_status("patterns")
             try:
                 from windvane.mining.patterns import detect_all_patterns
@@ -671,7 +698,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="windvane session miner")
     parser.add_argument("--project", required=True, help="Project path")
     parser.add_argument("--mode", default="post_session", help="Mining mode")
-    parser.add_argument("--storage", default="~/.windvane", help="Storage dir")
+    parser.add_argument("--storage", default="", help="Storage dir")
     args = parser.parse_args()
 
     if hasattr(os, "nice"):

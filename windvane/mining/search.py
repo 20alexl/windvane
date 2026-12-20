@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from windvane.config import store_dir
 from windvane.privacy import clean, redact
 from windvane.mining.jsonl_reader import (
     resolve_jsonl_dir,
@@ -314,15 +315,6 @@ def _month_of(ts: str) -> str:
     return ts[:7] if ts and len(ts) >= 7 else "undated"
 
 
-def _iter_index_chunks(idx_data: dict):
-    """Yield chunk dicts from either store layout (v2 shards or v1 flat)."""
-    if "shards" in idx_data:
-        for key in sorted(idx_data.get("shards", {})):
-            yield from idx_data["shards"][key].get("chunks", [])
-    else:
-        yield from idx_data.get("chunks", [])
-
-
 @dataclass
 class LoadedIndex:
     """A session embeddings index as the search reads it: every chunk in
@@ -340,39 +332,103 @@ class LoadedIndex:
     lower: list
     spans: list  # (shard_key, start, end) in file order; one ("", 0, n) for v1
     postings: dict  # word -> array of chunk positions, ascending
+    codex: dict  # per-session metadata for source validation and context expansion
+    codex_directory: Optional[Path] = None
+
+    def current_results(self, results: list[SearchResult]) -> list[SearchResult]:
+        """A rollout can be replaced before the next index update. Check
+        only files with matches, once each, without parsing them again."""
+        if not self.codex:
+            return results
+        from windvane.mining.sources import current
+
+        candidates = {r.session_id for r in results if r.session_id in self.codex}
+        stale = {sid for sid in candidates if not current(self.codex[sid])}
+        return [r for r in results if r.session_id not in stale] if stale else results
 
 
 _INDEX_CACHE: dict = {}
 _INDEX_CACHE_MAX = 2
 
 
-def _load_index(idx_path: Path) -> LoadedIndex:
-    """The index at ``idx_path``, from the cache while its size and mtime
-    are unchanged (the miner rewrites the file when it adds chunks)."""
-    from array import array
+def _project_search_index(project_path: str, storage: Path) -> Optional[tuple[str, Path, LoadedIndex]]:
+    """Look up vector and transcript indexes independently. A child project
+    can have its own rollouts while still using the parent's Claude vectors."""
+    manifest_path = storage / "manifest.json"
+    if not manifest_path.exists():
+        return None
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    vectors = _resolve_project_with_inheritance(
+        project_path, manifest, storage, require_file="session_embeddings_index.json"
+    )
+    sessions = _resolve_project_with_inheritance(
+        project_path, manifest, storage, require_file="session_index.json"
+    )
+    if not vectors and not sessions:
+        return None
+    owner, directory = vectors or sessions
+    session_path = sessions[1] / "session_index.json" if sessions else None
+    loaded = _load_index(directory / "session_embeddings_index.json", session_path, project_path)
+    if not vectors and not loaded.codex:
+        return None
+    return owner, directory, loaded
 
-    st = idx_path.stat()
-    stamp = (st.st_mtime_ns, st.st_size)
-    key = str(idx_path)
+
+def _stamp(path: Optional[Path]):
+    if not path or not path.exists():
+        return None
+    st = path.stat()
+    return path, st.st_ino, st.st_mtime_ns, st.st_size
+
+
+def _load_index(idx_path: Path, session_path: Optional[Path], project_path: str) -> LoadedIndex:
+    """Reuse postings while the vectors and Codex preview sources agree.
+    A session metadata save alone changes neither searchable input."""
+    from array import array
+    from windvane.checkpoints import session_host
+    from windvane.mining.session_index import SessionIndex
+
+    stamp = _stamp(idx_path), _stamp(session_path)
+    key = idx_path, _normalize_path(project_path), os.environ.get("CODEX_HOME")
     hit = _INDEX_CACHE.get(key)
     if hit and hit[0] == stamp:
         return hit[1]
-    idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
+    # The metadata file is small beside the vector index. Only a change to
+    # the ordered Codex inputs requires rebuilding postings for both hosts.
+    sessions = SessionIndex(session_path).sessions if session_path else {}
+    sources = {sid: meta for sid, meta in sessions.items()
+               if meta.get("source") == "codex" and meta.get("session_id") == sid}
+    revisions = tuple((session_path, sid, meta.get("jsonl_file"), meta.get("revision"))
+                      for sid, meta in sources.items())
+    if hit and hit[0][0] == stamp[0] and hit[2] == revisions:
+        _INDEX_CACHE[key] = (stamp, hit[1], revisions)
+        return hit[1]
+    idx_data = json.loads(idx_path.read_text(encoding="utf-8")) if stamp[0] else {}
     chunks: list = []
     locs: list = []
     spans: list = []
-    if "shards" in idx_data:
-        for shard_key in sorted(idx_data.get("shards", {})):
-            rows = idx_data["shards"][shard_key].get("chunks", [])
-            start = len(chunks)
-            for row, c in enumerate(rows):
-                chunks.append(c)
-                locs.append((shard_key, row))
-            spans.append((shard_key, start, len(chunks)))
-    else:
-        chunks = list(idx_data.get("chunks", []))
-        locs = [("", i) for i in range(len(chunks))]
-        spans.append(("", 0, len(chunks)))
+    shards = idx_data.get("shards", {"": idx_data})
+    for shard_key in sorted(shards):
+        start = len(chunks)
+        for row, c in enumerate(shards[shard_key].get("chunks", [])):
+            # A vector row cannot prove the rollout's project or revision.
+            # Keep original row numbers when skipping it.
+            if session_host(c.get("session_id")) == "codex":
+                continue
+            chunks.append(c)
+            locs.append((shard_key, row))
+        spans.append((shard_key, start, len(chunks)))
+    # Codex previews come last. Their replaceable vectors use a separate
+    # file per rollout and never contribute locations to a Claude shard.
+    codex = {}
+    if session_path:
+        start = len(chunks)
+        for sid, meta in sources.items():
+            rows = _codex_previews(session_path.parent, meta, project_path)
+            if rows:
+                codex[sid] = meta
+                chunks.extend(rows)
+        spans.append(("", start, len(chunks)))
     lower = [str(c.get("preview", "")).lower() for c in chunks]
     postings: dict = {}
     for pos, text in enumerate(lower):
@@ -389,10 +445,12 @@ def _load_index(idx_path: Path) -> LoadedIndex:
         lower=lower,
         spans=spans,
         postings=postings,
+        codex=codex,
+        codex_directory=session_path.parent if session_path else None,
     )
-    if len(_INDEX_CACHE) >= _INDEX_CACHE_MAX:
+    if not hit and len(_INDEX_CACHE) >= _INDEX_CACHE_MAX:
         _INDEX_CACHE.pop(next(iter(_INDEX_CACHE)))
-    _INDEX_CACHE[key] = (stamp, loaded)
+    _INDEX_CACHE[key] = (stamp, loaded, revisions)
     return loaded
 
 
@@ -406,6 +464,64 @@ def _chunk_to_dict(c: ChunkIndex) -> dict:
         "preview": c.preview,
         "related_files": c.related_files,
     }
+
+
+def codex_preview_path(project_dir: Path, session_id: str) -> Optional[Path]:
+    """Neither a stored session key nor a link can redirect preview reads or writes."""
+    if not isinstance(session_id, str) or not re.fullmatch(r"[0-9a-f]{32}-codex", session_id):
+        return None
+    path = project_dir / "codex_previews" / f"{session_id}.json"
+    try:
+        expected = project_dir.parent.resolve() / project_dir.name / "codex_previews" / path.name
+        return path if path.resolve() == expected else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def write_codex_previews(project_dir: Path, meta: dict, messages: list[dict]) -> None:
+    """Save only searchable previews. Each mining tool can run in a fresh
+    process, so an in-memory cache alone would replay every rollout per query."""
+    from windvane.atomic import write_json
+
+    sid = meta["session_id"]
+    path = codex_preview_path(project_dir, sid)
+    if path is None:
+        return
+    chunks, _, _ = _scan_session_chunks(None, sid, meta, {}, messages=messages)
+    rows = [dict(msg_offset=c.msg_offset, timestamp=c.timestamp, msg_type=c.msg_type,
+                 preview=c.preview, related_files=c.related_files) for c in chunks]
+    write_json(path, {"revision": meta["revision"], "chunks": clean(rows)})
+
+
+def _valid_preview(row: dict) -> bool:
+    return (isinstance(row, dict)
+            and isinstance(row.get("msg_offset"), int) and row["msg_offset"] > 0
+            and isinstance(row.get("timestamp"), str)
+            and row.get("msg_type") in ("user", "assistant", "tool", "relayed")
+            and isinstance(row.get("preview"), str)
+            and isinstance(row.get("related_files"), list)
+            and all(isinstance(name, str) for name in row["related_files"]))
+
+
+def _codex_previews(project_dir: Path, meta: dict, project_path: str) -> list[dict]:
+    """Only a current, project-bound rollout can supply hits or their origin."""
+    from windvane.mining.sources import belongs
+
+    if not belongs(meta, project_path):
+        return []
+    sid = meta["session_id"]
+    path = codex_preview_path(project_dir, sid)
+    if path:
+        try:
+            cached = json.loads(path.read_text(encoding="utf-8"))
+            rows = cached["chunks"]
+            if (cached["revision"] == meta["revision"] and isinstance(rows, list)
+                    and all(_valid_preview(row) for row in rows)):
+                return [dict(row, session_id=sid, jsonl_file=meta["jsonl_file"]) for row in rows]
+        except (OSError, KeyError, TypeError, ValueError):
+            pass  # A missing or damaged preview cache is recoverable from the rollout.
+    chunks, _, _ = _scan_session_chunks(None, sid, meta, {}, project_path=project_path)
+    return [_chunk_to_dict(c) for c in chunks]
 
 
 def _subs_changed(jsonl_dir: Path, session_meta: dict, progress: dict) -> bool:
@@ -428,10 +544,13 @@ def _subs_changed(jsonl_dir: Path, session_meta: dict, progress: dict) -> bool:
 
 
 def _scan_session_chunks(
-    jsonl_dir: Path,
+    jsonl_dir: Optional[Path],
     session_id: str,
     session_meta: dict,
     progress: dict,
+    *,
+    project_path: str = "",
+    messages: Optional[list[dict]] = None,
 ) -> tuple[list[ChunkIndex], list[str], dict]:
     """
     Collect searchable chunks for one session, emitting only messages PAST
@@ -444,8 +563,10 @@ def _scan_session_chunks(
     watermarks plus subagent file sizes so an unchanged session costs a few
     stat() calls on the next run.
     """
+    from windvane.mining.sources import iter_session_messages
+
     jfile = session_meta.get("jsonl_file", "")
-    jsonl_file = jsonl_dir / jfile
+    codex = session_meta.get("source") == "codex"
     main_mark = int(progress.get("main", 0))
 
     chunks: list[ChunkIndex] = []
@@ -454,8 +575,13 @@ def _scan_session_chunks(
     msg_idx = 0
     prev_msg = None
     pending_uses: dict = {}
-    if jsonl_file.exists():
-        for _, msg in iter_messages(jsonl_file, types={"user", "assistant"}):
+    if codex or (jsonl_dir and (jsonl_dir / jfile).exists()):
+        types = {"user", "assistant"}
+        if messages is None:
+            records = iter_session_messages(session_meta, project_path, jsonl_dir, types=types)
+        else:
+            records = enumerate(msg for msg in messages if msg.get("type") in types)
+        for _, msg in records:
             msg_idx += 1
             ts = get_timestamp(msg)
             _note_tool_uses(msg, pending_uses)
@@ -463,7 +589,7 @@ def _scan_session_chunks(
             if msg_idx > main_mark:
                 # User messages (questions, directives)
                 user_text = redact(extract_user_text(msg) or "")
-                if user_text and 15 < len(user_text) < 1000:
+                if user_text and (codex or 15 < len(user_text) < 1000):
                     chunks.append(
                         ChunkIndex(
                             session_id=session_id,
@@ -479,7 +605,7 @@ def _scan_session_chunks(
                 # Assistant text blocks (substantive content only)
                 for text in extract_assistant_text(msg):
                     text = redact(text)
-                    if len(text) < 50:
+                    if not codex and len(text) < 50:
                         continue
                     if text.startswith("```") or text.startswith("{"):
                         continue
@@ -513,6 +639,9 @@ def _scan_session_chunks(
                     pending_uses.pop(block.get("tool_use_id"), None)
 
             prev_msg = msg
+
+    if codex or not jsonl_dir:
+        return chunks, texts, {"main": msg_idx, "subs": {}}
 
     # Subagent conversations: per-file watermarks. Size unchanged -> not
     # even parsed; new or grown files contribute their tail.
@@ -704,8 +833,19 @@ def _prune_old_shards(shards: dict, session_progress: dict, shard_dir: Path) -> 
 def build_session_embeddings(
     project_path: str,
     index,  # SessionIndex
-    windvane_storage_dir: str = "~/.windvane",
+    windvane_storage_dir: Optional[str] = None,
 ) -> int:
+    extra = 0
+    if any(meta.get("source") == "codex" for meta in index.sessions.values()):
+        from windvane.codex import vectors
+
+        extra = vectors.build(index._path.parent, project_path, index)
+        if all(meta.get("source") == "codex" for meta in index.sessions.values()):
+            return extra
+    return extra + _build_claude_embeddings(project_path, index, windvane_storage_dir)
+
+
+def _build_claude_embeddings(project_path: str, index, windvane_storage_dir: Optional[str]) -> int:
     """
     Build/update conversation chunk embeddings for search.
 
@@ -720,7 +860,7 @@ def build_session_embeddings(
 
     Returns count of new chunks embedded.
     """
-    storage = Path(windvane_storage_dir).expanduser()
+    storage = Path(windvane_storage_dir).expanduser() if windvane_storage_dir else store_dir()
     manifest_path = storage / "manifest.json"
     if not manifest_path.exists():
         return 0
@@ -783,6 +923,9 @@ def build_session_embeddings(
     pending_progress: dict[str, tuple[dict, str]] = {}
 
     for session_id, session_meta in index.sessions.items():
+        # Reverts can remove arbitrary Codex messages. Their vectors are separate.
+        if session_meta.get("source") == "codex":
+            continue
         expected_main = int(session_meta.get("user_message_count", 0)) + int(
             session_meta.get("assistant_message_count", 0)
         )
@@ -983,7 +1126,9 @@ def search_sessions(
     method: str = "hybrid",
     since: str = "",
     until: str = "",
-    windvane_storage_dir: str = "~/.windvane",
+    windvane_storage_dir: Optional[str] = None,
+    *,
+    _with_context: bool = False,
 ) -> list[SearchResult]:
     """
     Search across session conversations.
@@ -997,33 +1142,17 @@ def search_sessions(
 
     Returns list of SearchResult sorted by relevance.
     """
-    storage = Path(windvane_storage_dir).expanduser()
-    manifest_path = storage / "manifest.json"
-    if not manifest_path.exists():
-        return []
-
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-
-    # Try this project, then walk up to parent workspace
-    resolved = _resolve_project_with_inheritance(
-        project_path, manifest, storage, require_file="session_embeddings_index.json"
-    )
+    storage = Path(windvane_storage_dir).expanduser() if windvane_storage_dir else store_dir()
+    resolved = _project_search_index(project_path, storage)
     if not resolved:
         return []
-    owner_path, hash_dir = resolved
+    owner_path, hash_dir, loaded = resolved
     # An inherited index pools every sub-project's sessions. A hit that names
     # this project ranks above one that does not (2026-10-04: a windvane
     # query answered from the hub's index read workspace-wide).
     needle = Path(project_path).name.lower() if _normalize_path(project_path) != owner_path else ""
     if len(needle) < 4:
         needle = ""
-
-    idx_path = hash_dir / "session_embeddings_index.json"
-
-    if not idx_path.exists():
-        return []
-
-    loaded = _load_index(idx_path)
 
     # The chunks searched, as positions into the loaded index. v2 keeps
     # chunks in monthly shards (location = shard key + row); a
@@ -1051,7 +1180,7 @@ def search_sessions(
     if not positions:
         return []
     chunks = [loaded.chunks[p] for p in positions]
-    chunk_locs = [loaded.locs[p] for p in positions]
+    chunk_locs = [loaded.locs[p] for p in positions if p < len(loaded.locs)]
     whole = len(positions) == len(loaded.chunks)
 
     # Keyword scoring
@@ -1112,7 +1241,8 @@ def search_sessions(
     from windvane.semantic.config import LEGACY_SIGNATURE, embed_signature
 
     _index_model = loaded.model or LEGACY_SIGNATURE
-    if method in ("semantic", "hybrid") and _index_model == embed_signature():
+    query_emb = []
+    if chunk_locs and method in ("semantic", "hybrid") and _index_model == embed_signature():
         try:
             from windvane.daemon import embed_via_server
             from windvane.semantic import numpy_module
@@ -1150,16 +1280,22 @@ def search_sessions(
                     if emb_path.exists():
                         matrix = np.load(str(emb_path), mmap_mode="r")
                         rows = [r for _, r in chunk_locs]
-                        if len(rows) < matrix.shape[0]:
+                        if len(rows) != matrix.shape[0] or max(rows) >= matrix.shape[0]:
                             sims = _dot_rows(np.asarray(matrix[rows]), query_arr)
                         else:
                             sims = _dot_rows(matrix, query_arr)
-                        semantic_scores = sims.tolist()
+                        semantic_scores[:len(rows)] = sims.tolist()
         except Exception:
             pass
 
+    if loaded.codex and method in ("semantic", "hybrid"):
+        from windvane.codex import vectors
+
+        vectors.score(loaded, chunks, project_path, query, semantic_scores, query_emb)
+
     # Combine scores
     results = []
+    origins = {}
     for i, chunk in enumerate(chunks):
         if method == "hybrid":
             score = 0.6 * semantic_scores[i] + 0.4 * keyword_scores[i]
@@ -1183,15 +1319,20 @@ def search_sessions(
                     related_files=chunk.get("related_files", []),
                 )
             )
+            if _with_context:
+                origins[id(results[-1])] = chunk
 
     results.sort(key=lambda r: -r.score)
-    return _mixed(results, limit)
+    hits = _mixed(loaded.current_results(results), limit)
+    if _with_context:
+        _expand_context(hits, origins, loaded.codex, project_path, owner_path)
+    return hits
 
 
 def find_decision(
     project_path: str,
     query: str,
-    windvane_storage_dir: str = "~/.windvane",
+    windvane_storage_dir: Optional[str] = None,
 ) -> list[SearchResult]:
     """
     Find when/why a specific decision was made.
@@ -1207,6 +1348,7 @@ def find_decision(
         limit=5,
         method="hybrid",
         windvane_storage_dir=windvane_storage_dir,
+        _with_context=True,
     )
     # The repository's own history is the other record: the commit that
     # introduced a constant carries the reason more often than a transcript.
@@ -1215,44 +1357,6 @@ def find_decision(
     except Exception:
         pass
 
-    # Expand context from the index the search actually used (the project's
-    # own, else the ancestor's) and THAT project's transcript folder.
-    try:
-        storage = Path(windvane_storage_dir).expanduser()
-        manifest = json.loads((storage / "manifest.json").read_text(encoding="utf-8"))
-        resolved = _resolve_project_with_inheritance(
-            project_path, manifest, storage, require_file="session_embeddings_index.json"
-        )
-        if not resolved:
-            return results
-        owner_path, hash_dir = resolved
-        jsonl_dir = resolve_jsonl_dir(owner_path)
-        idx_path = hash_dir / "session_embeddings_index.json"
-        if not jsonl_dir or not idx_path.exists():
-            return results
-        idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
-        chunks = list(_iter_index_chunks(idx_data))
-    except Exception:
-        return results
-
-    for result in results:
-        if result.msg_type == "git":
-            continue
-        for chunk in chunks:
-            if (
-                chunk.get("session_id") == result.session_id
-                and chunk.get("preview") == result.chunk_text
-            ):
-                jsonl_file = jsonl_dir / str(chunk.get("jsonl_file") or "")
-                if chunk.get("jsonl_file") and jsonl_file.exists():
-                    try:
-                        result.surrounding = _get_surrounding_messages(
-                            jsonl_file, chunk["msg_offset"], window=3
-                        )
-                    except Exception:
-                        pass
-                break
-
     return results
 
 
@@ -1260,36 +1364,23 @@ def find_file_discussions(
     project_path: str,
     file_path: str,
     limit: int = 10,
-    windvane_storage_dir: str = "~/.windvane",
+    windvane_storage_dir: Optional[str] = None,
 ) -> list[SearchResult]:
     """
     Find conversations where a specific file was discussed or edited.
 
     Useful for "why was this implemented this way?" questions.
     """
-    from pathlib import Path as P
-
-    storage = Path(windvane_storage_dir).expanduser()
-    manifest_path = storage / "manifest.json"
-    if not manifest_path.exists():
+    storage = Path(windvane_storage_dir).expanduser() if windvane_storage_dir else store_dir()
+    resolved = _project_search_index(project_path, storage)
+    if not resolved:
         return []
-
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-
-    hash_dir = _resolve_hash_dir_with_inheritance(
-        project_path, manifest, storage, require_file="session_embeddings_index.json"
-    )
-    if not hash_dir:
-        return []
-
-    idx_path = hash_dir / "session_embeddings_index.json"
-    idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
-    chunks = list(_iter_index_chunks(idx_data))
-
-    target_name = P(file_path).name.lower()
+    _, _, loaded = resolved
+    target = Path(file_path)
+    target_name, target_stem = target.name.lower(), target.stem.lower()
 
     results = []
-    for chunk in chunks:
+    for chunk in loaded.chunks:
         # Check related_files
         files = [f.lower() for f in chunk.get("related_files", [])]
         preview = chunk.get("preview", "").lower()
@@ -1299,7 +1390,7 @@ def find_file_discussions(
             score = 1.0
         elif target_name in preview:
             score = 0.7
-        elif P(file_path).stem.lower() in preview:
+        elif target_stem in preview:
             score = 0.5
 
         if score > 0:
@@ -1315,7 +1406,7 @@ def find_file_discussions(
             )
 
     results.sort(key=lambda r: (-r.score, r.timestamp))
-    out = results[:limit]
+    out = loaded.current_results(results)[:limit]
     # An edit chunk says WHEN; the commit that carried it says WHY. The
     # file's own history rides along after the transcript hits.
     try:
@@ -1325,31 +1416,42 @@ def find_file_discussions(
     return out
 
 
-def _get_surrounding_messages(
-    jsonl_path: Path,
-    target_offset: int,
-    window: int = 3,
-) -> list[str]:
-    """Get surrounding message previews for context expansion."""
-    messages = []
-    for _, msg in iter_messages(jsonl_path, types={"user", "assistant"}):
-        messages.append(msg)
+def _expand_context(hits: list[SearchResult], origins: dict, codex: dict,
+                    project_path: str, owner_path: str) -> None:
+    """Read each matching transcript once, retaining only the requested windows.
+    An identical preview can occur at several offsets in a conversation."""
+    from windvane.mining.sources import iter_session_messages
 
-    # Find the target message region
-    start = max(0, target_offset - window)
-    end = min(len(messages), target_offset + window + 1)
+    windows = {}
+    for hit in hits:
+        row = origins[id(hit)]
+        if not row.get("jsonl_file") or not isinstance(row.get("msg_offset"), int):
+            continue
+        targets = windows.setdefault((hit.session_id, row["jsonl_file"]), {})
+        # Preserve Claude's existing context window. Codex offsets start at one.
+        center = row["msg_offset"] - int(hit.session_id in codex)
+        for pos in range(max(0, center - 3), center + 4):
+            targets.setdefault(pos, []).append(hit)
 
-    context = []
-    for msg in messages[start:end]:
-        user_text = extract_user_text(msg)
-        if user_text:
-            context.append(f"[user] {user_text[:150]}")
-        else:
-            texts = extract_assistant_text(msg)
-            if texts:
-                context.append(f"[assistant] {texts[0][:150]}")
-
-    return context
+    for (sid, filename), targets in windows.items():
+        try:
+            meta = codex.get(sid) or {"jsonl_file": filename}
+            directory = None if sid in codex else resolve_jsonl_dir(owner_path)
+            messages = iter_session_messages(meta, project_path, directory, types={"user", "assistant"})
+            end = max(targets)
+            for pos, (_, msg) in enumerate(messages):
+                if pos > end:
+                    break
+                if pos not in targets:
+                    continue
+                user = extract_user_text(msg)
+                replies = extract_assistant_text(msg)
+                if user or replies:
+                    role, text = ("user", user) if user else ("assistant", replies[0])
+                    for hit in targets[pos]:
+                        hit.surrounding.append(f"[{role}] {redact(text)[:150]}")
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue  # A transcript can disappear while the index still holds a hit.
 
 
 def _normalize_path(project_path: str) -> str:
@@ -1584,35 +1686,3 @@ def git_file_history(project_path: str, file_path: str, limit: int = 8) -> list[
         r.score = 0.8
         r.related_files = [fp]
     return out
-
-
-def _resolve_hash_dir_with_inheritance(
-    project_path: str,
-    manifest: dict,
-    storage: Path,
-    require_file: str = "",
-) -> Optional[Path]:
-    """
-    Find the hash dir for a project, walking up to parent workspace if needed.
-
-    If require_file is set, only returns dirs that contain that file.
-    This handles sub-projects that don't have their own session data
-    but whose parent workspace does.
-    """
-    norm = _normalize_path(project_path)
-    projects = manifest.get("projects", {})
-
-    # Try this path and all parents
-    current = norm
-    while True:
-        if current in projects:
-            hash_dir = storage / "projects" / projects[current]["hash"]
-            if not require_file or (hash_dir / require_file).exists():
-                return hash_dir
-
-        parent = str(Path(current).parent).replace("\\", "/")
-        if parent == current:
-            break
-        current = parent
-
-    return None

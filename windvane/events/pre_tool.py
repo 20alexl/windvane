@@ -320,40 +320,43 @@ def _hook_pre_read(project_dir: str = "") -> None:
         if data.get("agent_id") or not file_path:
             return
 
-        # Once per file per session -- re-reads shouldn't re-pay the tokens
-        state = load_state()
-        seen = state.get("read_injected", [])
-        norm = file_path.replace("\\", "/").lower()
-        if norm in seen:
-            return
-        seen.append(norm)
-        state["read_injected"] = seen[-50:]
-        save_state(state)
-
         project_dir = get_project_dir(file_path)
-        lines = []
-        try:
-            from windvane.precheck import read_context
-
-            rc = read_context(file_path, project_dir)
-            if rc:
-                lines.append(rc)
-        except Exception:
-            pass
-        read_shown: list = []
-        for mem in get_contextual_memories(project_dir, file_path, shown=read_shown)[:2]:
-            lines.append(f"- {mem}")
-        from windvane import shown as _shown
-
-        _shown.log("context", read_shown[:2], project=project_dir)
-
-        result = ""
-        if lines:
-            result = "<windvane-read-context>\n" + "\n".join(lines) + "\n</windvane-read-context>"
+        result = reminder_for_read(project_dir, file_path)
+        if result is None:
+            return
         result = _with_pressure(result, project_dir)
         emit_context("PreToolUse", result)
     except Exception:
         pass
+
+
+def reminder_for_read(project_dir: str, file_path: str) -> str | None:
+    """None on a repeat. The first read can still carry a pressure note."""
+    state = load_state()
+    seen = state.get("read_injected", [])
+    norm = file_path.replace("\\", "/").lower()
+    if norm in seen:
+        return None
+    seen.append(norm)
+    state["read_injected"] = seen[-50:]
+    save_state(state)
+
+    lines = []
+    try:
+        from windvane.precheck import read_context
+
+        rc = read_context(file_path, project_dir)
+        if rc:
+            lines.append(rc)
+    except Exception:
+        pass
+    read_shown: list = []
+    for mem in get_contextual_memories(project_dir, file_path, shown=read_shown)[:2]:
+        lines.append(f"- {mem}")
+    from windvane import shown as _shown
+
+    _shown.log("context", read_shown[:2], project=project_dir)
+    return "<windvane-read-context>\n" + "\n".join(lines) + "\n</windvane-read-context>" if lines else ""
 
 
 # ============================================================================
@@ -457,7 +460,12 @@ def _denied_by_the_halt(data: dict) -> bool:
         return False
     _stall.note_denied(state)
     save_state(state)
-    emit_deny(_stall.deny_reason(state, tool_name))
+    from windvane.events import common
+
+    if common.is_codex():
+        emit_deny(_stall.codex_halt_text(common._session_id))
+    else:
+        emit_deny(_stall.deny_reason(state, tool_name))
     return True
 
 

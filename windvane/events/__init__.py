@@ -75,6 +75,17 @@ EVENTS = {
     "session_end_json": ("stop", "_hook_session_end"),
     "pre_compact_json": ("compact", "_hook_pre_compact"),
     "post_compact_json": ("compact", "_hook_post_compact"),
+    "codex_session_start_json": ("session_start", "_hook_session_start"),
+    "codex_prompt_json": ("prompt", "_hook_prompt"),
+    "codex_subagent_start_json": ("session_start", "_hook_codex_subagent_start"),
+    "codex_stop_json": ("stop", "_hook_stop"),
+    "codex_session_end_json": ("stop", "_hook_session_end"),
+    "codex_pre_compact_json": ("compact", "_hook_pre_compact"),
+    "codex_post_compact_json": ("compact", "_hook_post_compact"),
+    "codex_post_tool_json": ("codex_tools", "post_tool"),
+    "codex_post_model_json": ("codex_tools", "post_model"),
+    "codex_pre_tool_json": ("codex_tools", "pre_tool"),
+    "codex_permission_json": ("codex_tools", "permission_wait"),
 }
 
 

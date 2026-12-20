@@ -27,7 +27,8 @@ import sys
 from pathlib import Path
 
 
-def build(project: str, session: str = "", files: "list[str] | None" = None, checkpoint: bool = False, call: str = "") -> dict:
+def build(project: str, session: str = "", files: "list[str] | None" = None, checkpoint: bool = False,
+          call: str = "", *, child: bool = False) -> dict:
     """{"rules": [lines], "files": {path: [lines]}, "checkpoint": [lines]}.
     Paths in ``files`` relative to ``project`` are resolved against it.
     The memories it carries go to the shown-memory log, under ``call`` (the
@@ -82,7 +83,7 @@ def build(project: str, session: str = "", files: "list[str] | None" = None, che
             continue
         seen.add(full)
         try:
-            owner = get_project_dir(full)
+            owner = common.resolve_project_for_file(full, project) if child else get_project_dir(full)
             memory = load_project_memory(owner)
             file_shown: list = []
             mistakes = common._file_mistakes(memory, full, owner, shown=file_shown)
@@ -98,7 +99,7 @@ def build(project: str, session: str = "", files: "list[str] | None" = None, che
     from windvane import shown as _shown
 
     # A compaction brief is the banner again; a subagent's is its own channel.
-    _shown.log("banner" if checkpoint else "brief", shown, project=work_project, session=session, call=call)
+    _shown.log("banner" if checkpoint and not child else "brief", shown, project=work_project, session=session, call=call)
     # The ids it carries, per block, so a caller that reuses a block logs them again.
     out["shown"] = shown_ids
     out["project"] = work_project

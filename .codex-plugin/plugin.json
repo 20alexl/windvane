@@ -1,0 +1,8 @@
+{
+  "name": "windvane",
+  "version": "1.0.33",
+  "description": "Carry project rules and checkpoints across sessions, and search local work history.",
+  "hooks": "./codex/hooks.json",
+  "skills": "./codex/skills/",
+  "mcpServers": "./codex/mcp.json"
+}

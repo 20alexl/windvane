@@ -159,7 +159,7 @@ def _maybe_bank_draft(state: dict, data: dict, project_dir: str, deliberate: boo
         # An earlier deliberate save the session has edited past is refreshed
         # from the same draft before the automatic entry is banked.
         _draft.refresh_deliberate(record, project_dir, c._session_id, transcript, state)
-        _draft.bank(record, c._session_id, trigger="stop")
+        _draft.bank(record, c._session_id, trigger="stop", turn_id=data.get("turn_id", ""))
     except Exception:
         return False
     db["at"] = time.time()
@@ -176,7 +176,28 @@ def _hook_stop(project_dir: str) -> None:
             data = json.loads(stdin_data)
             last_message = data.get("last_assistant_message", "")
 
+            if c.is_codex():
+                from windvane.events.codex_tools import reconcile
+
+                reconcile(project_dir, data, finish=True)
             state = load_state()
+            if c.is_codex():
+                from windvane.codex.turns import new_message
+
+                c.note_rollout_path(state, data)
+                facts = state.setdefault("codex", {})
+                turn = data.get("turn_id")
+                if not new_message(facts, "stop", turn, last_message):
+                    return
+                revised = turn and turn == facts.get("stop_turn")
+                facts["stop_turn"] = turn
+                facts["last_reply"] = last_message
+                facts["last_reply_at"] = time.time()
+                save_state(state)
+                if revised:
+                    # A Stop hook may have requested another sample in this
+                    # turn. Refresh its reply without closing or banking twice.
+                    return
             files_edited = state.get("files_edited_this_session", [])
 
             # A subagent's stop must not write the parent project's ring:
@@ -210,6 +231,9 @@ def _hook_stop(project_dir: str) -> None:
                     "mistakes": ctx["mistakes"],
                 }
 
+                if c.is_codex() and data.get("turn_id"):
+                    handoff["metadata"] = {"codex_turn_id": data["turn_id"]}
+
                 # Durable store: MANUAL handoffs own the history ring; this
                 # auto only contends for the latest pointer (and a trivial
                 # one -- 0 files, 0 decisions -- is dropped entirely), so it
@@ -221,8 +245,9 @@ def _hook_stop(project_dir: str) -> None:
                     [_project_hash_dir(handoff_project), _global_handoff_dir()],
                 )
 
-            # Also persist session files for next session context
-            mark_session_ended()
+            # A Codex Stop ends a turn. Its shared MCP server still needs
+            # this thread's project on the next turn, until SessionEnd.
+            mark_session_ended(keep_project=c.is_codex())
 
             # One more turn for the checkpoint bookkeeping (windvane.pressure)
             # and the milestone read (windvane.milestones): the final message
@@ -236,7 +261,12 @@ def _hook_stop(project_dir: str) -> None:
 
                     _st = load_state()
                     _deliberate = _turn_banked_deliberately(_st)
+                    if c.is_codex():
+                        ps = _cp.pressure_state(_st)
+                        _deliberate = _deliberate or ps["last_manual_checkpoint_at"] > ps["last_stop_at"]
                     _cp.note_stop(_st, str(last_message or ""))
+                    if c.is_codex() and (_deliberate or _st["pressure"].get("milestone_pending")):
+                        _st["pressure"]["stops_since_checkpoint"] = 0
                     # Close the turn for the stall ladder: judged by effect
                     # (windvane.stall), strikes staged for the next injection
                     # point (delivered in autonomy mode only).
@@ -282,7 +312,12 @@ def _hook_stop(project_dir: str) -> None:
         # Live freshness tick: debounced incremental mine so search,
         # extractions, and code indexes track the session as it runs
         # instead of waiting for SessionEnd.
-        _maybe_live_mine(project_dir)
+        if c.is_codex():
+            from windvane.codex.history import refresh
+
+            refresh(project_dir)
+        else:
+            _maybe_live_mine(project_dir)
     except Exception:
         pass
 
@@ -393,6 +428,10 @@ def _hook_session_end(project_dir: str) -> None:
             reason = data.get("end_reason", data.get("reason", "other"))
 
         # Gather session summary before clearing state
+        if c.is_codex():
+            from windvane.events.codex_tools import reconcile
+
+            reconcile(project_dir, data or {})
         state = load_state()
         files_edited = state.get("files_edited_this_session", [])
 
@@ -405,6 +444,8 @@ def _hook_session_end(project_dir: str) -> None:
 
             _run_v = state.get("run")
             _run: dict = _run_v if isinstance(_run_v, dict) else {}
+            if c.is_codex() and data and data.get("codex_transcript_path"):
+                _run["codex_transcript_path"] = data["codex_transcript_path"]
             _run["end_reason"] = str(reason)
             state["run"] = _run
             # A verdict that landed after the last Stop closes the goal run
@@ -412,16 +453,24 @@ def _hook_session_end(project_dir: str) -> None:
             _goal_bracket(state, data if isinstance(data, dict) else {}, project_dir, turn=False)
             state["last_session_end"] = time.time()
             save_state(state)
-            if _rr.substantial(state):
-                _rr.write_report(
-                    c._session_id,
-                    session_project(project_dir, state),
-                    state,
-                )
+            if c.is_codex():
+                from windvane.codex.evidence import observations
+
+                observed = observations(c._session_id, project_dir, state)
+                if (_rr.substantial(state) or observed["last_goal"] or observed["recent_tool_failures"]
+                        or observed["usage"]["responses"]):
+                    _rr.write_report(c._session_id, session_project(project_dir, state), state, observed=observed)
+            elif _rr.substantial(state):
+                _rr.write_report(c._session_id, session_project(project_dir, state), state)
         except Exception:
             pass
 
         mark_session_ended()
+        if c.is_codex():
+            from windvane.codex.history import refresh
+
+            refresh(project_dir, final=True)
+            return
 
         # The end summary (kept for a caller that prints it; Claude Code
         # shows SessionEnd output to nobody).

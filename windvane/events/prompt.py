@@ -22,15 +22,18 @@ from windvane.events.common import (
     _truncate,
     _with_pressure,
     check_session_active,
+    codex_pressure,
     emit_context,
     filter_rules_in_claude_md,
     get_checkpoint_data,
     get_handoff_data,
     get_past_mistakes,
     get_project_rules,
+    is_codex,
     load_project_memory,
     load_state,
     mark_session_started,
+    note_rollout_path,
     save_state,
     session_project,
 )
@@ -114,7 +117,7 @@ def reminder_for_prompt(project_dir: str, prompt: str = "") -> str:
 
     if not session_active:
         # Start the session here: the SessionStart hook did not run.
-        mark_session_started(project_dir)
+        mark_session_started(project_dir, source="prompt" if is_codex() else "startup")
 
         lines.append("windvane session auto-started")
         lines.append("")
@@ -124,9 +127,9 @@ def reminder_for_prompt(project_dir: str, prompt: str = "") -> str:
         # Show RULES first (always follow these) - with IDs for management.
         # Rules already present in CLAUDE.md are skipped: that file is in
         # context every turn, so re-injecting them is pure token waste.
-        rules = filter_rules_in_claude_md(
-            get_project_rules(project_memory), project_dir
-        )
+        rules = get_project_rules(project_memory)
+        if not is_codex():
+            rules = filter_rules_in_claude_md(rules, project_dir)
         if rules:
             lines.append(f"RULES ({len(rules)}, {_project_label(project_dir)}) - always follow:")
             for r in rules[:5]:  # Show top 5 rules
@@ -249,8 +252,24 @@ def _hook_prompt(project_dir: str) -> None:
             prompt_text = data.get("prompt", "")
 
         # Resolve project from recently edited files (not just cwd)
+        if is_codex() and prompt_text:
+            from windvane.events.codex_tools import reconcile
+
+            reconcile(project_dir, data)
         state = load_state()
         dirty = False
+        warning = ""
+        if is_codex() and prompt_text:
+            from windvane.codex.turns import new_message
+
+            note_rollout_path(state, data)
+            facts = state.setdefault("codex", {})
+            turn = data.get("turn_id")
+            if not new_message(facts, "prompt", turn, prompt_text):
+                return
+            facts["prompt_turn"] = turn
+            facts.setdefault("first_prompt", prompt_text[:600])
+            warning = codex_pressure(state, project_dir)
         # The run block records the permission mode for the run report.
         # SessionStart's input carries none; the first prompt's does.
         _perm = str(data.get("permission_mode") or "") if isinstance(data, dict) else ""
@@ -275,7 +294,10 @@ def _hook_prompt(project_dir: str) -> None:
             _auto_capture_from_prompt(project_dir, prompt_text)
 
         result = reminder_for_prompt(project_dir, prompt_text)
-        result = _with_pressure(result, project_dir)
+        if not is_codex():
+            result = _with_pressure(result, project_dir)
+        elif warning:
+            result = f"{result}\n{warning}" if result else warning
         emit_context("UserPromptSubmit", result)
     except Exception:
         pass

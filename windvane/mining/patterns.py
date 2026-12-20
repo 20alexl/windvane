@@ -16,6 +16,8 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Optional
 
+from windvane.config import store_dir
+
 
 @dataclass
 class Struggle:
@@ -66,7 +68,7 @@ class PatternReport:
 def detect_all_patterns(
     project_path: str,
     index,  # SessionIndex
-    windvane_storage_dir: str = "~/.windvane",
+    windvane_storage_dir: str = "",
 ) -> Optional[PatternReport]:
     """
     Run all pattern detectors and save results.
@@ -91,7 +93,7 @@ def detect_all_patterns(
     )
 
     # Save report
-    storage = Path(windvane_storage_dir).expanduser()
+    storage = Path(windvane_storage_dir).expanduser() if windvane_storage_dir else store_dir()
     manifest_path = storage / "manifest.json"
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -111,14 +113,14 @@ def detect_all_patterns(
 
 
 def _error_sessions_by_file(
-    project_root: str, windvane_storage_dir: str
+    project_root: str, windvane_storage_dir: str, sessions: dict
 ) -> "dict[str, set]":
     """basename(lower) -> sessions whose extraction MISTAKES reference it
     (via related_files or a traceback `File "x.py"` in the description).
     This is causal attribution; "the session had an error somewhere" is not."""
     out: dict[str, set] = {}
     try:
-        storage = Path(windvane_storage_dir).expanduser()
+        storage = Path(windvane_storage_dir).expanduser() if windvane_storage_dir else store_dir()
         manifest_path = storage / "manifest.json"
         if not (project_root and manifest_path.exists()):
             return out
@@ -133,6 +135,8 @@ def _error_sessions_by_file(
             try:
                 data = json.loads(ext_file.read_text(encoding="utf-8"))
                 sid = data.get("session_id", ext_file.stem)
+                if "revision" in data and data["revision"] != sessions.get(sid, {}).get("revision"):
+                    continue
                 for m in data.get("mistakes", []):
                     names = {
                         Path(f).name.lower()
@@ -180,7 +184,7 @@ def detect_struggles(
         for fp in files:
             file_sessions.setdefault(fp, set()).add(sid)
 
-    error_by_name = _error_sessions_by_file(project_root, windvane_storage_dir)
+    error_by_name = _error_sessions_by_file(project_root, windvane_storage_dir, sessions)
     if not error_by_name:
         return []  # no attributable errors anywhere -> no struggles to report
 
@@ -290,7 +294,7 @@ def detect_recurring_errors(
 
     Reads extraction files to aggregate error types.
     """
-    storage = Path(windvane_storage_dir).expanduser()
+    storage = Path(windvane_storage_dir).expanduser() if windvane_storage_dir else store_dir()
     manifest_path = storage / "manifest.json"
     if not manifest_path.exists():
         return []
@@ -321,6 +325,8 @@ def detect_recurring_errors(
         try:
             data = json.loads(ext_file.read_text(encoding="utf-8"))
             session_id = data.get("session_id", ext_file.stem)
+            if "revision" in data and data["revision"] != sessions.get(session_id, {}).get("revision"):
+                continue
 
             for mistake in data.get("mistakes", []):
                 error_type = mistake.get("error_type", "")

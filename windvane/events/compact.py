@@ -20,7 +20,6 @@ from windvane.events.common import (
     _global_handoff_dir,
     _project_hash_dir,
     _read_stdin_with_timeout,
-    get_handoff_data,
     load_state,
     save_state,
     session_project,
@@ -51,11 +50,10 @@ def _precompact_handoff(project_dir: str, state: dict, handoff_project: str, tri
         turn_saved = float(_ps.get("last_manual_checkpoint_at") or 0.0) > float(_ps.get("last_stop_at") or 0.0)
     except Exception:
         turn_saved = False
-    if _cd.refresh_deliberate(record, project_dir, c._session_id, transcript, state, turn_saved=turn_saved) is not None:
-        state["draft_refreshed"] = True
+    _cd.refresh_deliberate(record, project_dir, c._session_id, transcript, state, turn_saved=turn_saved)
     if not ctx:
         ctx = _get_session_context_for_handoff(handoff_project)
-    entry = _cd.ring_record(record, c._session_id, trigger)
+    entry = _cd.ring_record(record, c._session_id, trigger, turn_id=data.get("turn_id", ""))
     entry["project_path"] = handoff_project
     entry["decisions"] = entry["decisions"] or list(ctx.get("decisions") or [])
     entry["mistakes"] = list(ctx.get("mistakes") or [])
@@ -86,11 +84,18 @@ def _hook_pre_compact(project_dir: str) -> None:
             data = json.loads(stdin_data)
             trigger = data.get("trigger", "auto")
 
+        if c.is_codex():
+            from windvane.events.codex_tools import reconcile
+
+            reconcile(project_dir, data, finish=True)
         state = load_state()
+        prior_mark = (state.get("pressure") or {}).get("edits_at_manual_checkpoint")
 
         # Target the ring of the sub-project this session worked in, not
         # the cwd (same resolution the stop hook uses).
         handoff_project = session_project(project_dir, state)
+        if c.is_codex():
+            c.note_rollout_path(state, data)
         handoff = _precompact_handoff(project_dir, state, handoff_project, trigger, data)
 
         # Durable store: guarded latest pointer (autos never enter the
@@ -102,12 +107,28 @@ def _hook_pre_compact(project_dir: str) -> None:
             handoff,
             [_project_hash_dir(handoff_project), _global_handoff_dir()],
         )
-        # The refresh moved the state's edit mark; keep it.
-        if state.pop("draft_refreshed", None):
-            try:
-                save_state(state)
-            except Exception:
-                pass
+        # Another hook can write during the transcript read or the ring
+        # lock wait. Carry over only the edit mark moved by the refresh,
+        # and only while a newer checkpoint has not moved it again.
+        mark = (state.get("pressure") or {}).get("edits_at_manual_checkpoint")
+        if c._session_id or mark != prior_mark:
+            live = load_state()
+            if c.is_codex():
+                c.note_rollout_path(live, data)
+            if mark != prior_mark and (live.get("pressure") or {}).get("edits_at_manual_checkpoint") == prior_mark:
+                live.setdefault("pressure", {})["edits_at_manual_checkpoint"] = mark
+            if c._session_id:
+                if handoff.get("task_description") or not _hs.is_trivial_auto(handoff):
+                    live["compact_draft"] = handoff
+                else:
+                    live.pop("compact_draft", None)
+            save_state(live)
+
+        if c.is_codex():
+            from windvane.codex.history import refresh
+
+            refresh(project_dir, final=True)
+            return
 
         # Compaction is the one point where mid-session mining pays off: the
         # detail about to be dropped from the context window is still in the
@@ -132,28 +153,24 @@ def _hook_post_compact(project_dir: str) -> None:
     compaction restored. No output (see the module docstring)."""
     try:
         stdin_data = _read_stdin_with_timeout(0.5)
-        if stdin_data:
-            json.loads(stdin_data)  # compact_summary is not used
+        data = json.loads(stdin_data) if stdin_data else {}
 
-        try:
-            from windvane import pressure as _cp
+        from windvane import pressure
 
-            _st = load_state()
-            _cp.note_compaction(_st)
-            save_state(_st)
-        except Exception:
-            pass
+        state = load_state()
+        if c.is_codex():
+            c.note_rollout_path(state, data)
+        pressure.note_compaction(state)
+        save_state(state)
 
-        # For the run report: which entry this compaction restored.
-        handoff = get_handoff_data(project_dir)
+        # The banner can scan both history and the transcript. Pick up
+        # state written by other hooks while that scan ran.
+        transcript = (state.get("run") or {}).get("transcript_path", "")
+        work_project = session_project(project_dir, state)
+        handoff, _ = c._banner_checkpoint(project_dir, work_project, "compact", False, transcript)
         if handoff:
-            try:
-                from windvane import pressure as _cp2
-
-                _st2 = load_state()
-                _cp2.note_restored(_st2, handoff)
-                save_state(_st2)
-            except Exception:
-                pass
+            state = load_state()
+            pressure.note_restored(state, handoff)
+            save_state(state)
     except Exception:
         pass

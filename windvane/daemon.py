@@ -159,6 +159,10 @@ _HOOK_EVENTS = {
     "post_edit_json",
     "bash_json",
     "prompt_json",
+    "codex_prompt_json",
+    "codex_post_tool_json",
+    "codex_post_model_json",
+    "codex_pre_tool_json",
     "pre_read_json",
     "tool_failure_json",
     "post_batch_json",
@@ -187,11 +191,23 @@ SESSION_ENV = (
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
     "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
     "WINDVANE_AUTONOMY",
     "WINDVANE_ALERT_COMMAND",
     "WINDVANE_STRIKE_CAP",
     "WINDVANE_GOAL_TURN_CAP",
     "WINDVANE_LIVE_MINE",
+    "WINDVANE_EARLY_COMPACTION",
+    "WINDVANE_HEADSUP_PERCENT",
+    "WINDVANE_LAST_CALL_PERCENT",
+    "WINDVANE_OUTPUT_RESERVE",
+    "WINDVANE_CHECKPOINT_CADENCE",
+    "WINDVANE_BUDGET_FIVE_HOUR_PCT",
+    "WINDVANE_BUDGET_SEVEN_DAY_PCT",
+    "WINDVANE_BUDGET_PCT",
+    "WINDVANE_STALL_TURNS",
+    "WINDVANE_STALL_DECAY",
+    "WINDVANE_SEMANTIC",
 )
 PER_CALL_ENV = frozenset({"CLAUDE_PROJECT_DIR", "CLAUDE_CODE_SESSION_ID"})
 
@@ -469,6 +485,14 @@ def _serve_http(conn, data: bytes) -> None:
         _http_reply(conn, 400, {"error": "body is not JSON"})
         return
     if route == "/tool":
+        # An older daemon rejects this envelope before dispatch, so Codex
+        # can safely fall back and preserve the checkpoint's host label.
+        if isinstance(request, dict) and "codex_tool" in request:
+            env = request.get("env")
+            if not isinstance(env, dict) or not str(env.get("CLAUDE_CODE_SESSION_ID", "")).endswith("-codex"):
+                _http_reply(conn, 400, {"error": "missing Codex session"})
+                return
+            request["tool"] = request.pop("codex_tool")
         if not isinstance(request, dict) or "tool" not in request:
             _http_reply(conn, 400, {"error": "body needs tool"})
             return

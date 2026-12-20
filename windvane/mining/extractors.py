@@ -957,7 +957,7 @@ def growth_bar(stored_main: int, min_growth: int = 1, growth_fraction: float = 0
 def run_extraction_pipeline(
     project_path: str,
     index,  # SessionIndex
-    windvane_storage_dir: str = "~/.windvane",
+    windvane_storage_dir: str = "",
     min_growth: int = 1,
     growth_fraction: float = 0.0,
 ) -> int:
@@ -983,11 +983,11 @@ def run_extraction_pipeline(
 
     _fed_projects.clear()
 
-    jsonl_dir = resolve_jsonl_dir(project_path)
-    if not jsonl_dir:
-        return 0
+    from windvane.config import store_dir
+    from windvane.mining.sources import iter_session_messages
 
-    storage = Path(windvane_storage_dir).expanduser()
+    jsonl_dir = resolve_jsonl_dir(project_path)
+    storage = Path(windvane_storage_dir).expanduser() if windvane_storage_dir else store_dir()
     manifest_path = storage / "manifest.json"
     if not manifest_path.exists():
         return 0
@@ -1020,6 +1020,9 @@ def run_extraction_pipeline(
     total_extractions = 0
 
     for session_id, session_meta in index.sessions.items():
+        codex = session_meta.get("source") == "codex"
+        if not codex and not jsonl_dir:
+            continue
         extraction_file = extractions_dir / f"{session_id}.json"
         previous = None
 
@@ -1028,6 +1031,8 @@ def run_extraction_pipeline(
                 existing = json.loads(extraction_file.read_text(encoding="utf-8"))
                 previous = existing
                 had_scorer = existing.get("scorer_available", False)
+                if codex and existing.get("revision") == session_meta["revision"] and (had_scorer or not scorer_available):
+                    continue
                 has_content = any(
                     existing.get(k)
                     for k in ("decisions", "mistakes", "approaches", "corrections")
@@ -1044,7 +1049,7 @@ def run_extraction_pipeline(
                 grown = stored_main is not None and expected_main - int(stored_main) >= growth_bar(
                     int(stored_main), min_growth, growth_fraction
                 )
-                if not grown:
+                if not codex and not grown:
                     # Skip if: has content AND (scorer was available OR still isn't)
                     # Reprocess if: scorer is now available but wasn't during
                     # the original extraction
@@ -1056,8 +1061,8 @@ def run_extraction_pipeline(
             except Exception:
                 pass
 
-        jsonl_file = jsonl_dir / session_meta.get("jsonl_file", "")
-        if not jsonl_file.exists():
+        jsonl_file = None if codex else jsonl_dir / session_meta.get("jsonl_file", "")
+        if jsonl_file is not None and not jsonl_file.exists():
             continue
 
         # The scores and subagent parts of the last run, kept unless that run
@@ -1067,7 +1072,15 @@ def run_extraction_pipeline(
         scores = dict(last.get("scores") or {}) if reuse else {}
         cached_parts = (last.get("subagents") or {}) if reuse else {}
 
-        messages = _live_messages(jsonl_file)
+        if codex:
+            # The rollout reader has already removed abandoned turns. A new
+            # revision can replace content without growing the message count.
+            messages = [slim_message(msg) for _, msg in iter_session_messages(
+                session_meta, project_path, None, types={"user", "assistant"})]
+            if not messages and (session_meta["user_message_count"] or session_meta["assistant_message_count"]):
+                continue  # The file changed again during this pass.
+        else:
+            messages = _live_messages(jsonl_file)
         main_message_count = len(messages)
         extractions = extract_all(messages, scores) if messages else SessionExtractions(extracted_at=time.time())
         del messages
@@ -1078,13 +1091,12 @@ def run_extraction_pipeline(
         # 6.1 GB, 25 s of a 34 s read, with every message held at once
         # (2026-10-18). A file that grew (an agent still running) is read
         # again.
-        session_dir = jsonl_dir / session_meta.get("jsonl_file", "").replace(
+        subagents_dir = None if codex else jsonl_dir / session_meta.get("jsonl_file", "").replace(
             ".jsonl", ""
-        )
-        subagents_dir = session_dir / "subagents"
+        ) / "subagents"
         parts: dict[str, dict] = {}
         message_count = main_message_count
-        if subagents_dir.exists():
+        if subagents_dir and subagents_dir.exists():
             for sub_jsonl in sorted(subagents_dir.glob("*.jsonl")):
                 try:
                     size = sub_jsonl.stat().st_size
@@ -1111,6 +1123,7 @@ def run_extraction_pipeline(
                 json.dumps(
                     {
                         "session_id": session_id,
+                        **({"revision": session_meta["revision"]} if codex else {}),
                         "empty": True,
                         "extracted_at": time.time(),
                         "message_count": 0,
@@ -1132,6 +1145,8 @@ def run_extraction_pipeline(
         )
 
         extraction_data = asdict(extractions)
+        if codex:
+            extraction_data["revision"] = session_meta["revision"]
         extraction_data["scorer_available"] = scorer_available
         extraction_data["message_count"] = message_count
         extraction_data["main_message_count"] = main_message_count
@@ -1156,7 +1171,7 @@ def run_extraction_pipeline(
         # entries there that the root store already held (2026-09-24).
         fresh = _fresh_extractions(extractions, previous)
         if fresh.decisions or fresh.mistakes or fresh.approaches or fresh.corrections:
-            _feed_to_memory_store(project_path, fresh, windvane_storage_dir)
+            _feed_to_memory_store(project_path, fresh, str(storage))
 
     return total_extractions
 

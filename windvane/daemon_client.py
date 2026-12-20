@@ -35,6 +35,10 @@ DAEMON_EVENTS = {
     "post_edit_json",
     "bash_json",
     "prompt_json",
+    "codex_prompt_json",
+    "codex_post_tool_json",
+    "codex_post_model_json",
+    "codex_pre_tool_json",
     "pre_read_json",
     "tool_failure_json",
     "post_batch_json",
@@ -46,14 +50,14 @@ DAEMON_EVENTS = {
 # The events whose answer can deny a tool call. Without an answer the call goes
 # ahead, so a lost reply falls back to the handler here: a repeat of a check
 # costs one more recorded denial at worst (compliance dedupes by tool call).
-GUARDS = {"pre_call_json", "pre_tool_json", "pre_bash_json", "pre_edit_json", "pre_read_json"}
+GUARDS = {"pre_call_json", "pre_tool_json", "pre_bash_json", "pre_edit_json", "pre_read_json", "codex_pre_tool_json"}
 
 # How long to wait for the reply, in seconds, inside each hook's budget in
 # hooks.json. A guard leaves its fallback room to run. Every other event is not
 # run a second time, so it can use what the fallback would have had.
 GUARD_WAIT_S = 1.5
 REPLY_WAIT_S = 2.5
-_LONG_REPLY_WAIT_S = {"prompt_json": 9.0}  # its budget is 10 s, and the reply is the banner
+_LONG_REPLY_WAIT_S = {"prompt_json": 9.0, "codex_prompt_json": 9.0}  # its budget is 10 s, and the reply is the banner
 
 # daemon.HTTP_MAX_BODY, copied (a test keeps the two in step). The daemon refuses
 # a longer line, so a hook with a result that large runs here without asking.
@@ -61,16 +65,23 @@ MAX_LINE_BYTES = 16 * 1024 * 1024
 
 # daemon.SESSION_ENV, copied: this file imports nothing of the package's
 # (python -S). A test keeps the two in step.
+CODEX_MARKS = ("WINDVANE_EARLY_COMPACTION", "WINDVANE_HEADSUP_PERCENT",
+               "WINDVANE_LAST_CALL_PERCENT", "WINDVANE_OUTPUT_RESERVE",
+               "WINDVANE_CHECKPOINT_CADENCE", "WINDVANE_BUDGET_FIVE_HOUR_PCT",
+               "WINDVANE_BUDGET_SEVEN_DAY_PCT", "WINDVANE_BUDGET_PCT",
+               "WINDVANE_STALL_TURNS", "WINDVANE_STALL_DECAY", "WINDVANE_SEMANTIC")
 SESSION_ENV = (
     "CLAUDE_PROJECT_DIR",
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
     "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
     "WINDVANE_AUTONOMY",
     "WINDVANE_ALERT_COMMAND",
     "WINDVANE_STRIKE_CAP",
     "WINDVANE_GOAL_TURN_CAP",
     "WINDVANE_LIVE_MINE",
+    *CODEX_MARKS,
 )
 
 # The plugin root: the directory that holds the windvane package.
@@ -134,7 +145,8 @@ def _try_daemon(hook_type: str, payload: str) -> bool:
             "stdin": payload,
             # This process's own session environment, which the daemon
             # applies for the call (daemon.SESSION_ENV).
-            "env": {k: os.environ.get(k, "") for k in SESSION_ENV},
+            "env": {k: os.environ.get(k, "") for k in SESSION_ENV
+                    if k not in CODEX_MARKS or hook_type.startswith("codex_")},
         }
         line = (json.dumps(request) + "\n").encode("utf-8")
         if len(line) > MAX_LINE_BYTES:
@@ -239,8 +251,11 @@ def main() -> None:
     hook_type = sys.argv[1] if len(sys.argv) > 1 else ""
     if not hook_type:
         return
-    payload = _read_stdin()
+    dispatch(hook_type, _read_stdin())
 
+
+def dispatch(hook_type: str, payload: str) -> None:
+    """Route a translated event exactly as the command entry point would."""
     if hook_type in DAEMON_EVENTS and _try_daemon(hook_type, payload):
         return
 

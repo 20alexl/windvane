@@ -366,7 +366,7 @@ def _session_checkpoints(project_dir: str, session_id: str) -> list[dict]:
     return out
 
 
-def collect(session_id: str, project_dir: str, state: Optional[dict] = None) -> dict:
+def collect(session_id: str, project_dir: str, state: Optional[dict] = None, *, observed=None) -> dict:
     """Assemble the report dict for one session. Never raises; missing
     sources leave empty fields and are named under ``not_measured``."""
     from windvane import pressure as cp
@@ -383,7 +383,14 @@ def collect(session_id: str, project_dir: str, state: Optional[dict] = None) -> 
     ps = _dict(state.get("pressure"))
     loop = _dict(state.get("loop"))
 
-    transcript_path = find_transcript(session_id, project_dir, str(run.get("transcript_path") or ""))
+    from windvane.checkpoints import session_host
+
+    codex = session_host(session_id) == "codex"
+    if codex and observed is None:
+        from windvane.codex.evidence import observations
+
+        observed = observations(session_id, project_dir, state)
+    transcript_path = None if codex else find_transcript(session_id, project_dir, str(run.get("transcript_path") or ""))
 
     # Clocks: the hook state is authoritative for both ends (SessionEnd stamps
     # last_session_end before writing); the transcript only fills a missing
@@ -403,12 +410,14 @@ def collect(session_id: str, project_dir: str, state: Optional[dict] = None) -> 
         if first and last and first < cut <= last:
             since = cut
     tr = _read_transcript(transcript_path, session_id, since=since)
+    if codex:
+        tr["compactions"] = observed.get("usage", {}).get("compactions", [])
     started = started_state or tr["first_ts"]
     ended = float(state.get("last_session_end") or 0) or time.time()
     if ended < started:
         # A stale end from before a resume of the same session id.
         ended = time.time()
-    mirror = cp.read_mirror(session_id) or {}
+    mirror = {} if codex else cp.read_mirror(session_id) or {}
 
     # Compactions: the transcript is the source of truth for sizes; the hook
     # state adds which checkpoint each one restored, joined by TIME (nearest
@@ -507,7 +516,9 @@ def collect(session_id: str, project_dir: str, state: Optional[dict] = None) -> 
             goal_outcome = "unresolved"
         else:
             goal_outcome = "set, no verdict recorded"
-    if not transcript_path:
+    if codex:
+        not_measured.append("final model failures and live goal status (unavailable from Codex hooks)")
+    elif not transcript_path:
         not_measured.append("transcript (not found): model, compaction sizes, errors")
     # The transcript's gitBranch is the cwd's (a session started from a
     # workspace root reports the root's branch); the project's own branch
@@ -518,7 +529,7 @@ def collect(session_id: str, project_dir: str, state: Optional[dict] = None) -> 
     # Turns are Stop events. Before the hook counted them, prompts are the
     # honest fallback -- assistant messages are per API response, not turns.
     turns = int(ps.get("stops_total") or 0) or int(state.get("prompts_this_session") or 0) or tr["prompts"]
-    if not mirror:
+    if not mirror and not codex:
         not_measured.append("final token count and cost (no statusline mirror)")
 
     end_commit = _git(project_dir, "rev-parse", "--short", "HEAD")
@@ -526,6 +537,7 @@ def collect(session_id: str, project_dir: str, state: Optional[dict] = None) -> 
     run_id = f"{date}-{session_id[:8] or 'nosession'}"
     return {
         "schema": SCHEMA,
+        **({"codex": observed} if codex else {}),
         "run_id": run_id,
         "session_id": session_id,
         "project": str(project_dir).replace("\\", "/"),
@@ -568,7 +580,7 @@ def collect(session_id: str, project_dir: str, state: Optional[dict] = None) -> 
         "end_reason": str(run.get("end_reason") or ""),
         "failures": [f for f in (run.get("failures") or []) if isinstance(f, dict)],
         "alerts": _alerts_summary(state),
-        "autorun": _goal_summary(state),
+        "autorun": None if codex else _goal_summary(state),
         "not_measured": not_measured,
         "transcript_path": str(transcript_path) if transcript_path else "",
     }
@@ -596,6 +608,16 @@ def render_md(r: dict) -> str:
     lines = [f"# Run {r['run_id']}", ""]
     lines.append(f"- **Project:** {r['project']}")
     lines.append(f"- **Session:** {r['session_id']}")
+    if r.get("codex"):
+        from windvane.codex.accounting import lines as usage_lines
+
+        evidence = r["codex"]
+        goal = evidence.get("last_goal")
+        if goal:
+            lines.append(f"- **Last recorded goal** ({goal['status']}, live status unknown) — {goal['objective']}")
+        lines.append(f"- **Confirmed tool failures** in recent calls — {evidence['recent_tool_failures']}")
+        lines.extend(usage_lines(evidence.get("usage"), details=True))
+        lines.append("")
     if r.get("goal_text"):
         lines.append(f"- **Goal:** {r['goal_text']} — **{r.get('goal_outcome') or '?'}**")
     lines.append(f"- **Model:** {r.get('model') or '?'} · permission mode: {r.get('permission_mode') or '?'}")
@@ -670,11 +692,14 @@ def render_md(r: dict) -> str:
         for i, c in enumerate(comps, 1):
             res = c.get("restored") or {}
             res_s = f"{res.get('kind', '')} {res.get('task_id', '')}".strip() or "-"
-            size = (
-                f"{_k(c['pre_tokens'])} → {_k(c['post_tokens'])}"
-                if c.get("pre_tokens") is not None
-                else "?"
-            )
+            if r.get("codex"):
+                size = " → ".join(f"{c[k]:,}" if c.get(k) is not None else "?" for k in ("pre_tokens", "post_tokens"))
+            else:
+                size = (
+                    f"{_k(c['pre_tokens'])} → {_k(c['post_tokens'])}"
+                    if c.get("pre_tokens") is not None
+                    else "?"
+                )
             lines.append(f"| {i} | {c.get('at', '')} | {c.get('trigger') or '?'} | {size} | {res_s} |")
     else:
         lines.append("")
@@ -896,11 +921,11 @@ def runs_dir(project_dir: str) -> Path:
     return get_project_memory_dir(project_dir) / "runs"
 
 
-def write_report(session_id: str, project_dir: str, state: Optional[dict] = None) -> Optional[Path]:
+def write_report(session_id: str, project_dir: str, state: Optional[dict] = None, *, observed=None) -> Optional[Path]:
     """Collect, render and write both files. Returns the .md path, or None
     when nothing could be written."""
     try:
-        r = collect(session_id, project_dir, state)
+        r = collect(session_id, project_dir, state, observed=observed)
         d = runs_dir(project_dir)
         d.mkdir(parents=True, exist_ok=True)
         md = d / f"{r['run_id']}.md"

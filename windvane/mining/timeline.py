@@ -11,6 +11,8 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Optional
 
+from windvane.config import store_dir
+
 
 @dataclass
 class TimelineEvent:
@@ -53,14 +55,14 @@ class ProjectOverview:
 def build_timeline(
     index,  # SessionIndex
     project_path: str,
-    windvane_storage_dir: str = "~/.windvane",
+    windvane_storage_dir: str = "",
 ) -> list[TimelineEvent]:
     """
     Build project development timeline from session data + extractions.
     """
     events = []
 
-    storage = Path(windvane_storage_dir).expanduser()
+    storage = Path(windvane_storage_dir).expanduser() if windvane_storage_dir else store_dir()
     manifest_path = storage / "manifest.json"
     extractions_dir = None
 
@@ -105,6 +107,8 @@ def build_timeline(
             if ext_file.exists():
                 try:
                     ext = json.loads(ext_file.read_text(encoding="utf-8"))
+                    if meta.get("source") == "codex" and ext.get("revision") != meta.get("revision"):
+                        continue
                     for d in ext.get("decisions", []):
                         events.append(
                             TimelineEvent(
@@ -125,12 +129,12 @@ def build_timeline(
 def generate_session_summaries(
     index,  # SessionIndex
     project_path: str,
-    windvane_storage_dir: str = "~/.windvane",
+    windvane_storage_dir: str = "",
 ) -> list[SessionSummary]:
     """Generate concise summaries for all sessions."""
     summaries = []
 
-    storage = Path(windvane_storage_dir).expanduser()
+    storage = Path(windvane_storage_dir).expanduser() if windvane_storage_dir else store_dir()
     extractions_dir = None
 
     if (storage / "manifest.json").exists():
@@ -182,6 +186,8 @@ def generate_session_summaries(
             if ext_file.exists():
                 try:
                     ext = json.loads(ext_file.read_text(encoding="utf-8"))
+                    if meta.get("source") == "codex" and ext.get("revision") != meta.get("revision"):
+                        ext = {}
                     errors_fixed = len(ext.get("mistakes", []))
                     decisions_made = len(ext.get("decisions", []))
                     if errors_fixed:

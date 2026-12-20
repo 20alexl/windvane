@@ -327,6 +327,7 @@ def _checkpoint(warm: Warm, op: str, args: dict, raw: dict) -> str:
             handoff_context_needed=filled["handoff_context_needed"] or None,
             handoff_warnings=filled["handoff_warnings"] or None,
             drafted_fields=drafted,
+            codex_turn_id=raw.get("_codex_turn_id"),
         )
         text = response.to_formatted_string()
         if response.status != "success":
@@ -339,7 +340,8 @@ def _checkpoint(warm: Warm, op: str, args: dict, raw: dict) -> str:
         return text
     if op == "restore":
         return guard.restore_checkpoint(
-            args.get("task_id") or None, project_path=args["project_path"], index=_int(args.get("index"), 0)
+            args.get("task_id") or None, project_path=args["project_path"],
+            index=_int(args.get("index"), 0),
         ).to_formatted_string()
     # list
     return guard.list_checkpoints(project_path=args["project_path"]).to_formatted_string()
@@ -351,12 +353,15 @@ def _context_after_save(project_dir: str) -> str:
     comes next, so the fill rides on its answer. Never raises: the save
     stands either way."""
     from windvane import draft as _d, pressure as _p
+    from windvane.checkpoints import session_host
 
     try:
         sid, state, _transcript = _d.session_inputs()
         if not sid or not isinstance(state, dict):
             return ""
         text = _p.context_after_save(state, sid, project_dir)
+        if session_host(sid) == "codex":
+            return text  # No pending compaction to persist over concurrent tool hooks.
         # The reply that puts the compaction to the model stages the
         # follow-through (pressure.compact_pending); the next turn's nudge
         # reads it from the session's state, so the state is written here.
@@ -370,14 +375,34 @@ def _context_after_save(project_dir: str) -> str:
 
 
 def _compact_now(warm: Warm, args: dict, raw: dict) -> str:
-    """Bank the drafted checkpoint (trigger ``compact_now``) and answer its
-    one-line summary; the plugin compacts after."""
+    """Bank the draft. Claude Code handles compaction in its plugin."""
     from windvane import draft as _d
+    from windvane.checkpoints import session_host
 
     sid, state, transcript = _d.session_inputs()
     record = _d.draft(args["project_path"], sid, transcript, state)
-    entry = _d.bank(record, sid, trigger="compact_now")
-    return _d.summary_line(entry)
+    entry = _d.bank(record, sid, trigger="compact_now", turn_id=raw.get("_codex_turn_id", ""))
+    text = _d.summary_line(entry)
+    if session_host(sid) == "codex":
+        text += "\nCodex compacts automatically at its limit as work continues."
+        try:
+            from windvane import atomic, pressure
+            from windvane.events import common
+
+            # A successful compact_now is a deliberate save. The hook for
+            # its tool result can arrive before this turn's Stop.
+            with atomic.locked(common.get_state_file()):
+                state = common.load_state()
+                pressure.note_manual_checkpoint(state)
+                common.save_state(state)
+            reading = pressure.current_assessment(state, sid, args["project_path"])
+            if reading.get("source") == "codex" and reading.get("limit") is not None:
+                left = max(0, reading["limit"] - reading["used"])
+                text += f" That limit is about {left:,} {'token' if left == 1 else 'tokens'} away."
+        except Exception:
+            pass  # The checkpoint has landed even if the measurement failed.
+        text += "\nTo compact immediately, type /compact in Codex."
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -700,6 +725,7 @@ def _mine(warm: Warm, op: str, args: dict, raw: dict) -> str:
             method=args.get("method") or "hybrid",
             since=args.get("since") or "",
             until=args.get("until") or "",
+            windvane_storage_dir=storage,
         )
         if not results:
             return "No results found. The search index builds during background mining."
@@ -726,7 +752,7 @@ def _mine(warm: Warm, op: str, args: dict, raw: dict) -> str:
 
     if op == "decisions":
         search = _module("windvane.mining.search")
-        results = search.find_decision(project_path, query=args.get("query") or "")
+        results = search.find_decision(project_path, query=args.get("query") or "", windvane_storage_dir=storage)
         if not results:
             return "No matching decisions found."
         lines = [f"Found {len(results)} decision(s):"]
@@ -747,7 +773,10 @@ def _mine(warm: Warm, op: str, args: dict, raw: dict) -> str:
 
     if op == "replay":
         search = _module("windvane.mining.search")
-        results = search.find_file_discussions(project_path, file_path=args.get("file_path") or "", limit=_int(args.get("limit"), 10))
+        results = search.find_file_discussions(
+            project_path, file_path=args.get("file_path") or "", limit=_int(args.get("limit"), 10),
+            windvane_storage_dir=storage,
+        )
         if not results:
             return "No discussions found for this file."
         lines = [f"Found {len(results)} discussion(s):"]
@@ -762,7 +791,7 @@ def _mine(warm: Warm, op: str, args: dict, raw: dict) -> str:
 
     if op in ("struggles", "errors", "timeline", "status"):
         session_index = _module("windvane.mining.session_index")
-        index = session_index.resolve_project_index(project_path)
+        index = session_index.resolve_project_index(project_path, windvane_storage_dir=storage)
         if op == "status":
             background = _module("windvane.mining.background")
             status = background.get_mining_status()
@@ -777,7 +806,8 @@ def _mine(warm: Warm, op: str, args: dict, raw: dict) -> str:
             return "No session data found."
         if op == "struggles":
             patterns = _module("windvane.mining.patterns")
-            struggles = patterns.detect_struggles(index.sessions, project_root=project_path)
+            struggles = patterns.detect_struggles(index.sessions, project_root=project_path,
+                                                  windvane_storage_dir=storage)
             if not struggles:
                 return "No struggle patterns detected."
             return "\n".join(["Struggle areas:"] + [f"  {s.file_path}: {s.description}" for s in struggles[:10]])
@@ -812,6 +842,12 @@ def _mine(warm: Warm, op: str, args: dict, raw: dict) -> str:
             state = _hook_attr("load_state")()
         except AttributeError as e:
             raise ToolError(f"windvane.events.common is not available: {e}")
+        from windvane.checkpoints import session_host
+
+        if session_host(sid) == "codex":
+            from windvane.codex.status import run_status
+
+            return run_status(sid, project_path, state)
         s = goal.summary(state)
         if not s:
             return "No goal run in this session. A person types `/goal <condition>`; windvane brackets it from the next stop."

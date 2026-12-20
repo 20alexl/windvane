@@ -115,6 +115,20 @@ def session_id() -> str:
     return os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
 
 
+def session_host(sid: str) -> str:
+    """Codex session keys carry a suffix. Older records belong to Claude Code."""
+    return "codex" if str(sid or "").endswith("-codex") else "claude"
+
+
+def checkpoint_host(entry: dict) -> str:
+    return entry.get("host") or session_host(entry.get("session_id", ""))
+
+
+def _show_hosts(history: list) -> bool:
+    # Keep the original Claude-only text, including for pre-port stores.
+    return session_host(session_id()) == "codex" or any(checkpoint_host(h) == "codex" for h in history)
+
+
 def _headline(task: str, step: str, limit: int = 120) -> str:
     """The saved task and step, one line each clipped, for the save's reply."""
 
@@ -364,6 +378,7 @@ def write_handoff(
     handoff.update(clean(handoff))
     handoff.setdefault("created", time.time())
     handoff.setdefault("kind", "auto")
+    handoff.setdefault("host", checkpoint_host(handoff))
     report: dict = {"skipped": False, "appended": [], "promoted": [], "unread": []}
     if is_trivial_auto(handoff):
         report["skipped"] = True
@@ -410,6 +425,7 @@ def replace_handoff(entry: dict, target_dirs: Sequence[Optional[Path]]) -> dict:
     from windvane.privacy import clean
 
     entry.update(clean(entry))
+    entry.setdefault("host", checkpoint_host(entry))
     report: dict = {"replaced": [], "promoted": [], "task_file": "", "unread": []}
     tid = str(entry.get("task_id") or "")
     if not tid:
@@ -438,7 +454,7 @@ def replace_handoff(entry: dict, target_dirs: Sequence[Optional[Path]]) -> dict:
             if data:
                 for k in ("task_description", "current_step", "completed_steps", "pending_steps", "files_involved",
                           "key_decisions", "handoff_summary", "handoff_context_needed", "handoff_warnings",
-                          "metadata", "commit"):
+                          "metadata", "commit", "host"):
                     if k in entry:
                         data[k] = entry[k]
                 _atomic_write(task_file, data)
@@ -485,9 +501,14 @@ def prune_task_files(storage: Path, keep_days: int = TASK_FILE_KEEP_DAYS) -> lis
     return removed
 
 
+def _record_key(h: dict) -> tuple:
+    # Simultaneous saves can have identical timestamps and opening lines.
+    return (h.get("session_id"), h.get("task_id"), round(_created_ts(h), 3), (h.get("summary") or "")[:80])
+
+
 def read_history(candidate: Sequence[Optional[Path]], *, limit: Optional[int] = DEFAULT_HISTORY_LIMIT) -> list:
     """The merged history of the candidate rings, newest first, deduplicated
-    by (time, summary opening); each ring's ``latest`` pointer is folded in.
+    by session, task, time and summary opening; each ring's ``latest`` pointer is folded in.
     ``limit`` None keeps every record."""
     seen = set()
     out = []
@@ -501,7 +522,7 @@ def read_history(candidate: Sequence[Optional[Path]], *, limit: Optional[int] = 
         for h in entries:
             if not h:
                 continue
-            key = (round(_created_ts(h), 3), (h.get("summary") or "")[:80])
+            key = _record_key(h)
             if key in seen:
                 continue
             seen.add(key)
@@ -510,11 +531,14 @@ def read_history(candidate: Sequence[Optional[Path]], *, limit: Optional[int] = 
     return out if limit is None else out[:limit]
 
 
-def read_latest(candidate: Sequence[Optional[Path]], *, max_age_hours: Optional[float] = None) -> Optional[dict]:
+def read_latest(candidate: Sequence[Optional[Path]], *, max_age_hours: Optional[float] = None,
+                exclude=()) -> Optional[dict]:
     """The newest DELIBERATE record across the candidate rings, else the
     newest of any kind. ``max_age_hours`` bounds automatic records; a
     deliberate one gets at least 14 days."""
     hist = read_history(candidate)
+    if exclude:
+        hist = [entry for entry in hist if entry not in exclude]
     if max_age_hours is not None:
         manual_cut = max(float(max_age_hours), MANUAL_MAX_AGE_HOURS)
 
@@ -530,18 +554,14 @@ def read_latest(candidate: Sequence[Optional[Path]], *, max_age_hours: Optional[
 
 
 def read_ordered(candidate: Sequence[Optional[Path]], *, limit: int = DEFAULT_HISTORY_LIMIT) -> list:
-    """The history for listing and index access: the record a restore
-    returns first (index 0), then the rest newest first."""
+    """List the project's preferred record first and the rest newest first."""
     hist = read_history(candidate, limit=limit)
     latest = read_latest(candidate)
     if not latest:
         return hist
 
-    def _key(h: dict):
-        return (round(_created_ts(h), 3), (h.get("summary") or "")[:80])
-
-    lk = _key(latest)
-    return ([latest] + [h for h in hist if _key(h) != lk])[:limit]
+    lk = _record_key(latest)
+    return ([latest] + [h for h in hist if _record_key(h) != lk])[:limit]
 
 
 def get_by_index(candidate: Sequence[Optional[Path]], index: int, *, limit: int = DEFAULT_HISTORY_LIMIT) -> Optional[dict]:
@@ -605,6 +625,7 @@ class ContextGuard:
         handoff_context_needed: Optional[list] = None,
         handoff_warnings: Optional[list] = None,
         drafted_fields: Optional[list] = None,
+        codex_turn_id: Optional[str] = None,
     ) -> Response:
         """Save a checkpoint (the task file and a deliberate ring record).
 
@@ -618,6 +639,8 @@ class ContextGuard:
         metadata: dict = {"project_path": project_path} if project_path else {}
         if drafted_fields:
             metadata["drafted_fields"] = list(drafted_fields)
+        if codex_turn_id and session_host(session_id()) == "codex":
+            metadata["codex_turn_id"] = codex_turn_id
         checkpoint = TaskCheckpoint(
             task_id=task_id,
             task_description=task_description,
@@ -634,7 +657,9 @@ class ContextGuard:
         )
         self._current_checkpoint = checkpoint
         checkpoint_file = self.storage_dir / f"{task_id}.json"
+        sid = session_id()
         checkpoint_data = {
+            "host": session_host(sid),
             "task_id": checkpoint.task_id,
             "task_description": checkpoint.task_description,
             "current_step": checkpoint.current_step,
@@ -674,7 +699,6 @@ class ContextGuard:
         ring["created"] = checkpoint.timestamp
         if project_path:
             ring["project_path"] = project_path
-        sid = session_id()
         if sid:
             ring["session_id"] = sid
         ring["summary"] = handoff_summary or task_description
@@ -766,10 +790,12 @@ class ContextGuard:
             suggestions=suggestions,
         )
 
-    def restore_checkpoint(self, task_id: Optional[str] = None, project_path: Optional[str] = None, index: int = 0) -> Response:
-        """Restore task state. With no ``task_id``: this session's newest
-        deliberate checkpoint on the live branch, else the scope's newest
-        deliberate one; ``index > 0`` reaches an older ring record."""
+    def restore_checkpoint(
+        self, task_id: Optional[str] = None, project_path: Optional[str] = None, index: int = 0,
+    ) -> Response:
+        """Prefer this session's live checkpoint or draft before the project
+        fallback. Zero keeps this default. A task ID or a positive list
+        index selects that record directly."""
         work_log = WorkLog()
         work_log.what_i_tried.append("restoring checkpoint")
         data = None
@@ -777,24 +803,24 @@ class ContextGuard:
         if not task_id:
             try:
                 dirs = candidate_dirs(project_path or "")
-                if index and index > 0:
+                if index:
                     data = get_by_index(dirs, index)
                 else:
                     try:
                         from windvane import transcript as _tc
 
                         sid = session_id()
-                        tp = _tc.transcript_for_session(sid) if sid else None
-                        data, rewound = _hook_attr("_own_session_checkpoint")(dirs, sid, str(tp or ""))
+                        tp = _tc.transcript_for_session(sid) if sid and session_host(sid) == "claude" else None
+                        data, rewound = _hook_attr("_session_restore")(dirs, sid, str(tp or ""), project_path or "")
                     except Exception:
                         data, rewound = None, []
                     if data is None:
-                        data = read_latest(dirs)
+                        data = read_latest(dirs, exclude=rewound if session_host(sid) == "codex" else ())
             except Exception:
                 data = None
 
-        # An explicit index addresses the ring only, never the legacy file.
-        if data is None and index and index > 0:
+        # Index zero also keeps the legacy single-file fallback.
+        if data is None and not task_id and index:
             return Response(
                 status="not_found",
                 confidence="high",
@@ -802,6 +828,10 @@ class ContextGuard:
                 work_log=work_log,
             )
 
+        if task_id and not (self.storage_dir / f"{task_id}.json").is_file():
+            # A task file can be missing while the ring still has the full record.
+            data = next((h for h in read_history(candidate_dirs(project_path or ""), limit=None)
+                         if h.get("task_id") == task_id), None)
         if data is None:
             checkpoint_file = None
             if task_id:
@@ -821,6 +851,10 @@ class ContextGuard:
                     suggestions=["checkpoint(save) when a task begins"],
                 )
             data = json.loads(checkpoint_file.read_text(encoding="utf-8"))
+            if (not task_id and rewound and session_host(session_id()) == "codex"
+                    and any(entry.get("task_id") and entry["task_id"] == data.get("task_id") for entry in rewound)):
+                return Response(status="not_found", confidence="high", work_log=work_log,
+                                reasoning="No checkpoint found on the current branch.")
 
         age_hours = (time.time() - _created_ts(data)) / 3600
         work_log.what_worked.append(f"checkpoint restored from {age_hours:.1f} hours ago")
@@ -828,6 +862,9 @@ class ContextGuard:
         if age_hours > 24:
             warnings.append(f"Checkpoint is {age_hours:.0f} hours old - verify it's still relevant")
         for _r in rewound:
+            if session_host(session_id()) == "codex":
+                warnings.append(f"Skipped {_r.get('task_id') or 'a draft'} from a removed turn.")
+                continue
             warnings.append(
                 f"Skipped {_r.get('task_id', '?')} \"{str(_r.get('task_description') or _r.get('summary') or '')[:80]}\": "
                 "saved by this session on a branch of the conversation that was rewound past; "
@@ -854,6 +891,8 @@ class ContextGuard:
         _has_task_state = bool(data.get("task_description") or data.get("current_step") or _completed)
         headline = data.get("task_description") or data.get("summary", "Unknown")
         summary_lines = [f"**{'Task' if _has_task_state else 'Handoff'}:** {headline}"]
+        if checkpoint_host(data) == "codex" or _show_hosts(read_history(candidate_dirs(project_path or ""))):
+            summary_lines.append(f"**Host:** {checkpoint_host(data)}")
         if _from:
             summary_lines.append(f"**From:** {_from} · {age_hours:.1f}h ago")
         if data.get("goal"):
@@ -900,7 +939,7 @@ class ContextGuard:
             )
         # The record's fields already rendered above are left out of the
         # data dump, so the model reads each once.
-        _shown = {"task_description", "current_step", "handoff_warnings", "warnings"}
+        _shown = {"host", "task_description", "current_step", "handoff_warnings", "warnings"}
         if _note_shown or handoff_summary == headline:
             _shown |= {"handoff_summary", "summary"}
         return Response(
@@ -914,8 +953,8 @@ class ContextGuard:
         )
 
     def list_checkpoints(self, project_path: str = "") -> Response:
-        """The ring, index 0 first (what restore returns), then newest first,
-        with age, kind and a summary; ``restore`` with ``index=N`` reaches one."""
+        """The ring, index 0 first (the project's pick), then newest first,
+        with age, kind and a summary. Positive restore indices follow this order."""
         work_log = WorkLog()
         work_log.what_i_tried.append("listing checkpoints")
         try:
@@ -925,6 +964,7 @@ class ContextGuard:
         if not hist:
             return Response(status="not_found", confidence="high", reasoning="No checkpoints recorded yet", work_log=work_log)
         items = []
+        labelled = _show_hosts(hist)
         for i, h in enumerate(hist):
             age_h = (time.time() - _created_ts(h)) / 3600
             kind = h.get("kind", "auto")
@@ -932,6 +972,8 @@ class ContextGuard:
             # The ring merges the project's own records with its ancestors'
             # and descendants', so each line names its project.
             where = Path(str(h.get("project_path") or "")).name
+            if labelled:
+                kind += f", {checkpoint_host(h)}"
             items.append(f"[{i}] ({kind}, {age_h:.0f}h{', ' + where if where else ''}) {summary}")
         return Response(
             status="success",

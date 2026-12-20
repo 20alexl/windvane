@@ -1,6 +1,9 @@
 """Context pressure: distance to the compaction point, and the nudges keyed on it.
 
-Hooks receive no context-usage figures. The statusline does: on every update
+Codex uses a recent rollout estimate against the reported model window.
+The statusline and auto-compaction settings below apply only to Claude Code.
+
+Claude Code hooks receive no context-usage figures. The statusline does: on every update
 it gets ``context_window.total_input_tokens`` and ``context_window_size``
 (verified against the statusline docs, Claude Code 2.1.267). So the statusline
 script mirrors those numbers to a per-session file -- the same pattern as the
@@ -516,10 +519,10 @@ def recommended_point(window: int) -> int:
     return (int(window) * 3 // 4) // 1000 * 1000
 
 
-def _knob_percent(key: str, project_dir: str = "") -> Optional[float]:
+def _knob_percent(key: str, project_dir: str = "", **options) -> Optional[float]:
     """A knob that is a percentage in (0, 100); unset or anything else is
     None, which means the computed default."""
-    v = config.knob(key, project_dir)
+    v = config.knob(key, project_dir, **options)
     if v is None:
         return None
     try:
@@ -529,9 +532,9 @@ def _knob_percent(key: str, project_dir: str = "") -> Optional[float]:
     return p if 0 < p < 100 else None
 
 
-def _knob_positive(key: str, default: int, project_dir: str = "") -> int:
+def _knob_positive(key: str, default: int, project_dir: str = "", **options) -> int:
     """A knob that must be a positive integer; anything else is the default."""
-    v = config.knob(key, project_dir)
+    v = config.knob(key, project_dir, **options)
     if v is None:
         return default
     try:
@@ -541,7 +544,7 @@ def _knob_positive(key: str, default: int, project_dir: str = "") -> int:
     return n if n > 0 else default
 
 
-def thresholds(window: int, point: int, project_dir: str = "") -> dict:
+def thresholds(window: int, point: int, project_dir: str = "", *, codex: bool = False) -> dict:
     """Where each mark sits: a token count, and the same as a percent of the
     compaction point (the figure the status segment shows).
 
@@ -556,14 +559,15 @@ def thresholds(window: int, point: int, project_dir: str = "") -> dict:
     window (100K on a 1M window) leaves those margins no room, and a mark at or
     near zero would fire on every call: a computed or pulled mark stops at half
     the mark over it. A mark set low on purpose stays where it was set."""
-    reserve = _knob_positive("output_reserve", OUTPUT_RESERVE, project_dir)
+    options = {"include_plugin": False} if codex else {}
+    reserve = _knob_positive("output_reserve", OUTPUT_RESERVE, project_dir, **options)
     margin = CHECKPOINT_MARGIN_SMALL if window <= SMALL_WINDOW else CHECKPOINT_MARGIN
     trigger_at = max(int(point - reserve), int(point / 2))
-    last = _knob_percent("last_call_percent", project_dir)
+    last = _knob_percent("last_call_percent", project_dir, **options)
     checkpoint_at = int(point * last / 100) if last is not None else trigger_at
     if last is None or checkpoint_at >= trigger_at:
         checkpoint_at = max(int(trigger_at - margin), int(trigger_at / 2))
-    hu = _knob_percent("headsup_percent", project_dir)
+    hu = _knob_percent("headsup_percent", project_dir, **options)
     headsup_at = int(point * hu / 100) if hu is not None else int(point - HEADSUP_FRACTION * window)
     pulled = headsup_at >= checkpoint_at
     if pulled:
@@ -831,8 +835,45 @@ def note_restored(state: dict, entry: Optional[dict]) -> None:
     }
 
 
+def _codex_assessment(state: dict, session_id: str, project_dir: str) -> dict:
+    """Mark against the native limit and show fill against the reported window."""
+    from windvane.codex.limits import effective_limit
+    from windvane.codex.usage import pressure_band, read_status
+
+    run = state.get("run") or {}
+    ps = state.get("pressure") or {}
+    since = max(ps.get("codex_usage_since", 0), ps.get("compacted_at", 0))
+    reading, budget = read_status(run.get("codex_transcript_path", ""), session_id, project_dir,
+                                  ps.get("codex_model", ""), since=since, sample=ps.get("codex_sample"))
+    if not reading:
+        return {"source": "codex", "band": "nodata", "budget": budget}
+    used, window = reading.used, reading.window
+    limit = effective_limit(window, reading.cwd or project_dir)
+    band = pressure_band(used, window, project_dir, limit=limit)
+    return {"source": "codex", "band": band, "used": used, "window": window,
+            "fill_pct": _pct(used, window), "limit": limit, "ts": reading.ts, "budget": budget}
+
+
+def _codex_text(a: dict, *, saved: bool = False) -> str:
+    if a["band"] == "nodata":
+        return ""
+    fill = f"Estimated Codex context use is {a['fill_pct']} of the reported model window."
+    if saved:
+        if a["band"] != "clear":
+            fill += " The checkpoint is saved. The user can run /compact at a step boundary."
+        return fill
+    if a["band"] == "checkpoint":
+        return f"<windvane-context>CHECKPOINT NOW. {fill} Save a checkpoint before continuing.</windvane-context>"
+    label = "Early mark" if a["band"] == "early" else "Heads-up"
+    return f"<windvane-context>{label}. {fill} Save a checkpoint at the next step boundary.</windvane-context>"
+
+
 def current_assessment(state: dict, session_id: str, project_dir: str = "") -> dict:
-    """assess() over the session's mirror, ignoring a pre-compaction reading."""
+    """Read only the current host's pressure source."""
+    from windvane.checkpoints import session_host
+
+    if session_host(session_id) == "codex":
+        return _codex_assessment(state, session_id, project_dir)
     ps = pressure_state(state)
     mirror = read_mirror(session_id)
     if mirror and ps.get("compacted_at") and (mirror.get("ts") or 0) <= ps["compacted_at"]:
@@ -872,6 +913,8 @@ def context_after_save(state: dict, session_id: str, project_dir: str = "") -> s
     until the heads-up (2026-10-07). Empty when nothing is known (no mirror,
     or the reading still predates the last compaction)."""
     a = current_assessment(state, session_id, project_dir)
+    if a.get("source") == "codex":
+        return _codex_text(a, saved=True)
     if a["band"] == "nodata":
         return ""
     ps = pressure_state(state)
@@ -1140,7 +1183,7 @@ def _latch_set(ps: dict, kind: str, value: int) -> None:
         ps["budget_noticed_reset"][kind] = value
 
 
-def budget_nudges(state: dict, mirror: Optional[dict], project_dir: str = "") -> list[str]:
+def budget_nudges(state: dict, mirror: Optional[dict], project_dir: str = "", *, codex: bool = False) -> list[str]:
     """Once per window (keyed by resets_at), per window kind: the 5-hour
     window at ``budget_five_hour_pct``, the weekly at ``budget_seven_day_pct``,
     any other kind at ``budget_pct``. Absent fields (API-key sessions) mean
@@ -1169,7 +1212,13 @@ def budget_nudges(state: dict, mirror: Optional[dict], project_dir: str = "") ->
         if not resets_i and seen == -1:
             continue
         _latch_set(ps, kind, resets_i or -1)
-        out.append(budget_text(kind, pct_f, resets_i))
+        if codex:
+            reset = _fmt_reset(resets_i)
+            when = f", resets {reset}" if reset else ""
+            out.append(f"<windvane-context>Usage budget. The {kind_words(kind)} window is at {pct_f:.0f}%{when}. "
+                       "Finish the current step and save a checkpoint before the limit.</windvane-context>")
+        else:
+            out.append(budget_text(kind, pct_f, resets_i))
     return out
 
 
@@ -1184,6 +1233,19 @@ def not_recording_text() -> str:
     )
 
 
+def _codex_nudges(ps: dict, a: dict, project_dir: str) -> tuple[str, bool]:
+    band = a["band"]
+    if band in ("early", "headsup", "checkpoint") and not ps[band + "_done"]:
+        ps["early_done"] = True
+        if band != "early":
+            ps["headsup_done"] = True
+        if band == "checkpoint":
+            ps["checkpoint_done"] = True
+        # A deliberate save can precede the first hook to see this sample.
+        return (_codex_text(a) if a["ts"] > ps["last_manual_checkpoint_at"] else ""), True
+    return _step_reminders(ps, project_dir, [], False, codex=True)
+
+
 def nudge(state: dict, session_id: str, project_dir: str = "") -> tuple[str, bool]:
     """Return (text, state_changed). Text is "" when nothing is due.
 
@@ -1194,6 +1256,10 @@ def nudge(state: dict, session_id: str, project_dir: str = "") -> tuple[str, boo
     """
     ps = pressure_state(state)
     a = current_assessment(state, session_id, project_dir)
+    if a.get("source") == "codex":
+        note, changed = _codex_nudges(ps, a, project_dir)
+        budget = budget_nudges(state, a.get("budget"), project_dir, codex=True)
+        return "\n".join(filter(None, [note, *budget])), changed or bool(budget)
     changed = False
     texts: list[str] = []
 
@@ -1261,6 +1327,11 @@ def nudge(state: dict, session_id: str, project_dir: str = "") -> tuple[str, boo
         if a["band"] not in ("clear",) and not _ring_compact_now_after(project_dir, float(cpd.get("at") or 0.0)) and not texts:
             texts.append(compact_choice_text(str(cpd.get("fill_pct") or a.get("fill_pct") or "?")))
 
+    return _step_reminders(ps, project_dir, texts, changed)
+
+
+def _step_reminders(ps: dict, project_dir: str, texts: list[str], changed: bool,
+                    *, codex: bool = False) -> tuple[str, bool]:
     # A closed step with no deliberate checkpoint behind it. Delivered once;
     # a checkpoint that landed since the claim answers it silently.
     mp = ps.get("milestone_pending")
@@ -1302,7 +1373,14 @@ def nudge(state: dict, session_id: str, project_dir: str = "") -> tuple[str, boo
         # until a deliberate save resets the count.
         ps["stops_since_checkpoint"] = 0
         changed = True
-        texts.append(cadence_text(stops))
+        if codex:
+            texts.append(
+                f"<windvane-context>Checkpoint fallback. {stops} {'turn has' if stops == 1 else 'turns have'} passed without a checkpoint "
+                "or completed step. Save the current draft with the checkpoint tool, operation save, "
+                "and record the next step.</windvane-context>"
+            )
+        else:
+            texts.append(cadence_text(stops))
 
     return ("\n".join(texts), changed)
 

@@ -42,7 +42,7 @@ def _pack_lines(project_dir: str) -> list:
     try:
         from windvane import rules as _rules
 
-        return list(_rules.run_at_session_start(project_dir) or [])
+        return list(_rules.run_at_session_start(project_dir, scaffold=not c.is_codex()) or [])
     except Exception:
         return []
 
@@ -54,10 +54,13 @@ def _autonomy_line(project_dir: str) -> str:
         from windvane import alerts as _alerts
         from windvane import stall as _stall
 
-        if not _stall.autonomy_on(load_state()):
+        if not _stall.autonomy_on(load_state(), project_dir if c.is_codex() else ""):
             return ""
         _cap = _stall.strike_cap(project_dir)
         _where = "configured" if _alerts.alert_command(project_dir) else "NOT configured (recorded only)"
+        if c.is_codex():
+            return (f"AUTONOMY MODE. Windvane halts after {_cap} strikes. "
+                    f"Alert command {_where}. Save a checkpoint and stop if blocked.")
         return (
             f"AUTONOMY MODE: halt armed at strike {_cap} (every tool denied until released); "
             f"alert command {_where}. Park on Monitor/ScheduleWakeup rather than polling."
@@ -204,6 +207,17 @@ def _last_session_lines(project_dir: str, work_project: str, resume_files: list,
     return lines
 
 
+def _hook_codex_subagent_start(project_dir: str) -> None:
+    """Give the child the parent's brief without starting another parent session."""
+    from windvane import brief
+    from windvane.codex.children import spawn_files
+
+    data = json.loads(_read_stdin_with_timeout(0.5))
+    call, files = spawn_files(project_dir, c._session_id, load_state(), data["agent_id"])
+    context = brief.build(project_dir, c._session_id, files=files, checkpoint=True, call=call, child=True)
+    c.emit_context("SubagentStart", brief.render(context))
+
+
 def _hook_session_start(project_dir: str) -> None:
     """SessionStart: start the session, the daemon, and print the
     orientation banner (rules, mistakes, restored checkpoint, last session,
@@ -219,18 +233,20 @@ def _hook_session_start(project_dir: str) -> None:
             _perm = str(data.get("permission_mode", "") or "")
             _transcript = str(data.get("transcript_path", "") or "")
 
+        codex = c.is_codex()
         # Capture the resuming session's OWN edited files BEFORE
         # mark_session_started wipes the per-session list below. They are
         # the only concurrency-safe signal for which sub-project this
         # session is about -- the pooled "last session" may belong to a
         # different concurrent session in a different project.
-        work_project, resume_files = _banner_work_project(project_dir, source, _transcript)
+        work_project, resume_files = _banner_work_project(project_dir, source, "" if codex else _transcript)
 
         mark_session_started(
             project_dir,
             permission_mode=_perm,
             transcript_path=_transcript,
             source=str(source or "startup"),
+            codex_model=data.get("codex_model", "") if codex and stdin_data else None,
         )
 
         # Start the daemon in the background (non-blocking; returns at once
@@ -249,7 +265,7 @@ def _hook_session_start(project_dir: str) -> None:
         try:
             from windvane import pressure as _cp
 
-            _no_sl = _cp.session_start_text(project_dir, c._session_id)
+            _no_sl = "" if codex else _cp.session_start_text(project_dir, c._session_id)
             if _no_sl:
                 lines.append(_no_sl)
             # After a compaction: open the new pressure cycle (idempotent
@@ -260,7 +276,8 @@ def _hook_session_start(project_dir: str) -> None:
                 _cst = load_state()
                 _cp.note_compaction(_cst)
                 save_state(_cst)
-                lines.append(_cp.rhythm_text(_cst, c._session_id, project_dir))
+                if not codex:
+                    lines.append(_cp.rhythm_text(_cst, c._session_id, project_dir))
             _auto = _autonomy_line(project_dir)
             if _auto:
                 lines.append(_auto)
@@ -284,10 +301,10 @@ def _hook_session_start(project_dir: str) -> None:
         # On resume and compact THIS SESSION's own newest deliberate
         # checkpoint comes first (session_id on the ring record), skipping
         # one the user rewound past, and the record is shown whole. The
-        # project's newest is the fallback for a session that has banked
-        # nothing yet. Read before the rules: when the session's own edits
+        # session's own draft is the fallback after compaction.
+        # Read before the rules: when the session's own edits
         # named no project, its own record names the one it was filed under.
-        restored, skipped = _banner_checkpoint(project_dir, work_project, source, bool(resume_files), _transcript)
+        restored, skipped = _banner_checkpoint(project_dir, work_project, source, bool(resume_files), "" if codex else _transcript)
         work_project = _banner_project_from_checkpoint(project_dir, work_project, c._session_id, restored)
 
         # Load and show key context (CLAUDE.md-covered rules skipped). The
@@ -324,7 +341,18 @@ def _hook_session_start(project_dir: str) -> None:
             else:
                 lines.extend(_format_restored_context(restored))
 
-        lines.extend(_last_session_lines(project_dir, work_project, resume_files, str(source or "startup")))
+        if codex:
+            from windvane.codex import history
+
+            deferred = _is_hub(work_project)
+            state = load_state()
+            state["patterns_deferred"] = deferred
+            save_state(state)
+            if not deferred:
+                lines.extend(history.orientation(work_project, c._session_id))
+            history.refresh(project_dir)
+        else:
+            lines.extend(_last_session_lines(project_dir, work_project, resume_files, str(source or "startup")))
         lines.extend(_damaged_memory_lines(work_project))
         # A project of this folder's name whose folder is gone still holds
         # memories: likely this project, moved. The banner names the command.
