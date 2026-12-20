@@ -16,7 +16,13 @@ The principle: never ask the model to write what the machine can record.
 
 ### Codex CLI
 
-Use the [local Codex plugin](docs/codex.md) for the six windvane tools, project rules, checkpoints and local session search. Claude Code and Codex share the store by default. In Codex, `compact_now` saves a checkpoint and asks you to type `/compact`. The automatic step-end compaction and the displays described below belong to Claude Code.
+```bash
+git clone https://github.com/20alexl/windvane.git windvane
+codex plugin marketplace add ./windvane
+codex plugin add windvane@windvane
+```
+
+Use Python 3.10 or later. Review the commands in `/hooks` and start a new chat. See the [Codex guide](docs/codex.md) for verification, updates and the optional terminal meter. Both clients share rules, memory and checkpoints. Codex handles automatic compaction. For immediate compaction, ask windvane to save and then type `/compact`.
 
 ### Claude Code
 

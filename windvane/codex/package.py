@@ -16,8 +16,9 @@ ROOT = Path(__file__).resolve().parents[2]
 def _server():
     config = json.loads((ROOT / "codex/mcp.json").read_bytes())
     server = config["mcpServers"]["windvane"]
-    if os.name != "nt":
-        server["command"] = "python3"
+    # The standalone package and printed config target the current platform.
+    server["command"] = "python" if os.name == "nt" else "python3"
+    server["args"] = ["-m", "windvane.codex.mcp"]
     return server
 
 

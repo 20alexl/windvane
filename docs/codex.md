@@ -2,11 +2,34 @@
 
 Use the local plugin to keep project rules and checkpoints across chats, hand work between Codex and Claude Code, and search previous sessions. This setup targets **Codex CLI 0.179.0** and Python 3.10 or later. The Python engine uses the standard library. The local server speaks MCP over standard input and output.
 
-## Install the local plugin
+## Install
 
-Start in the root of a trusted windvane checkout containing this guide. Check `codex --version` and `python --version` in PowerShell or `python3 --version` in Bash. The same Python command must be on the path of the app that runs Codex.
+Check `codex --version` and `python --version` in PowerShell or `python3 --version` in Bash. The same Python command must be on the path of the app that runs Codex. Use a clean checkout that stays in place. Choose one installation route. Remove an older manual or `windvane-local` registration before enabling a second copy.
 
-Choose **one** setup. If you already registered windvane manually, remove that registration before enabling the plugin. Leave unrelated hooks and servers in place. Check `codex plugin marketplace list` for an existing `windvane-local` before adding one.
+```bash
+git clone https://github.com/20alexl/windvane.git windvane
+codex plugin marketplace add ./windvane
+codex plugin add windvane@windvane
+```
+
+Once the marketplace is available on the public branch, the no-clone form is `codex plugin marketplace add 20alexl/windvane` followed by `codex plugin add windvane@windvane`.
+
+### Trust and verify
+
+1. Run `codex plugin list --marketplace windvane --json`. Look for `windvane@windvane` and check that it is enabled.
+2. Start Codex in a project. Open `/hooks` in the CLI. Review the commands, Python executable and plugin paths before trusting them. Review changed commands again after an update.
+3. Start a **new chat** so the trusted start hook can bind the thread. Ask “Which windvane rules did you receive at startup? Then call windvane memory with operation list_rules.” An empty project can have no custom rules.
+4. Ask “Save a windvane checkpoint with the handoff summary ‘Continue the parser review’ and tell me its task ID.” This writes to the shared history. After a successful save, type `/compact` yourself. Ask which checkpoint returned and compare its task ID. To fetch that exact entry, ask for `checkpoint` with operation `restore` and the saved `task_id`.
+
+The six tools are `checkpoint`, `compact_now`, `memory`, `log`, `mine` and `deps`. If the tools appear but the start banner is missing, check hook trust and start another chat before saving. The registered server needs an absolute `project_path` until the hooks bind the project to the thread.
+
+### Update
+
+For a local checkout, run `git -C ./windvane pull --ff-only` from its parent directory. For the Git marketplace registered by owner and repository, use `codex plugin marketplace upgrade windvane` instead. Run `codex plugin add windvane@windvane` again to install the new version. Check the installed version, review the hooks and start a new chat.
+
+## Alternative local snapshot
+
+Use this route to keep the installation independent of changes in a development checkout. Start in the root of that checkout. Check `codex plugin marketplace list` for an existing `windvane-local` before adding one.
 
 ### PowerShell on Windows
 
@@ -28,14 +51,7 @@ codex plugin add windvane@windvane-local
 
 Stop on any error. The first command after setting `market` builds a new local directory. It refuses to overwrite an existing directory. If a build fails, delete its partial directory before you try again. The package contains the Python engine, license, Codex manifest, hooks and MCP settings. Installing copies the plugin into Codex's plugin cache, and the plugin commands still read this directory, so keep it. It is a snapshot, so editing the checkout will not update it. To use a new checkout, remove the old registration and build into a new directory.
 
-### Trust and verify
-
-1. Run `codex plugin list --marketplace windvane-local --json`. Look for `windvane@windvane-local` among the installed plugins and check that it is enabled.
-2. Start Codex in the project you want to work on. Open `/hooks` in the CLI. Review the commands from windvane, including the Python executable and the plugin path, before trusting them. An installed plugin can have untrusted hooks. Review changed commands again after an update.
-3. Start a **new chat** so the trusted start hook can bind the thread to the project. Ask “Which windvane rules did you receive at startup? Then call windvane memory with operation list_rules.” A project with rules should show them. An empty project can have no custom rules.
-4. Ask “Save a windvane checkpoint with the handoff summary ‘Continue the parser review’ and tell me its task ID.” This writes to the shared history. After a successful save, type `/compact` yourself. Ask which checkpoint returned and compare its task ID. To fetch that exact entry, ask for `checkpoint` with operation `restore` and the saved `task_id`.
-
-The six tools are `checkpoint`, `compact_now`, `memory`, `log`, `mine` and `deps`. If the tools appear but the start banner is missing, check hook trust and start another chat before saving. The registered server needs an absolute `project_path` until the hooks bind the project to the thread.
+Follow the trust and verification steps above, using `codex plugin list --marketplace windvane-local --json` and looking for `windvane@windvane-local`.
 
 ## Manual setup
 
@@ -172,7 +188,14 @@ Use absolute paths for `CODEX_HOME` and `WINDVANE_DIR` if you set them. The hook
 
 ## Remove
 
-For the local package, remove the plugin first. Remove the marketplace only if it is the dedicated one you added for this setup.
+For the checkout or Git installation, remove the plugin first. Remove the marketplace only if it is the dedicated one you added for this setup.
+
+```text
+codex plugin remove windvane@windvane
+codex plugin marketplace remove windvane
+```
+
+For the alternative local snapshot, use its marketplace name.
 
 ```text
 codex plugin remove windvane@windvane-local

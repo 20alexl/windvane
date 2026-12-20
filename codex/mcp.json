@@ -2,8 +2,8 @@
   "mcpServers": {
     "windvane": {
       "type": "stdio",
-      "command": "python",
-      "args": ["-m", "windvane.codex.mcp"],
+      "command": "./codex/run_mcp",
+      "args": [],
       "cwd": ".",
       "env_vars": ["WINDVANE_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "WINDVANE_SEMANTIC"]
     }
