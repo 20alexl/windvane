@@ -345,6 +345,26 @@ test('a prompt typed over the running turn was delivered into it: the continue p
   expect(counters.prompts?.[0]).toBe('that idea needs ironing out')
 })
 
+test('a prompt queued over the running turn without its id still gets the continue prompt', async ($, on) => {
+  const counters: Counters = { compactions: 0, statuses: [], briefs: 0 }
+  const clock = mock.clock(on)
+  inBand(on, counters)
+
+  await $.session.start(START)
+  await $.turn.start({ text: 'review the port', turnId: 't-running' })
+  await $.tool.call({ tool: 'mcp__windvane__compact_now' } as never)
+  // The desktop app queues a prompt typed while a turn runs and raises it
+  // without the turn's id; the turn takes it in. A session that read it as
+  // the person continuing skipped the resume and sat idle (2026-12-20).
+  await clock.advance(200)
+  await $.prompt.submit({ text: 'and tell windvane its fixed', wait: false, origin: { kind: 'bridge' } } as never)
+  await $.turn.complete({ ...turnEnd(), durationMs: 5_000 })
+  await clock.advance(6_000) // past RESUME_GRACE_MS
+  expect(counters.compactions).toBe(1)
+  expect(counters.prompts?.length).toBe(2)
+  expect(counters.prompts?.[1]).toContain('Continue from the checkpoint')
+})
+
 test('a slow mirror tick is not overlapped by the next one', async ($, on) => {
   const clock = mock.clock(on)
   on('env.get', ($, e) => ({ value: e.name === 'WINDVANE_DIR' ? STORE : undefined }))

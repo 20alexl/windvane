@@ -584,8 +584,12 @@ export const register: Register = (on, options) => {
   // (the person saw it answered before the compaction), and one it did not
   // deliver starts the next turn on its own, where the continue prompt's
   // text tells the model to stop in one line.
+  // The desktop app queues a prompt typed over the running turn and raises
+  // it without the turn's id, so whether a main turn runs is tracked here
+  // too: such a prompt went into that turn.
   let turnBeganAt: number | undefined
   let personPromptAt: number | undefined
+  let mainTurnRunning = false
   const continueStale = () => turnBeganAt !== undefined && personPromptAt !== undefined && personPromptAt > turnBeganAt + 100
   // Set when a compaction windvane started has stood, cleared by the first
   // turn Claude Code starts with no prompt after it (it resumed by itself).
@@ -620,7 +624,7 @@ export const register: Register = (on, options) => {
     const origin = e.origin as { kind?: string; name?: string } | undefined
     const ours = origin?.kind === 'plugin' && origin.name === PLUGIN
     if (!ours) {
-      if ((origin?.kind === 'composer' || origin?.kind === 'bridge') && e.turnId === undefined) personPromptAt = await $.clock.now()
+      if ((origin?.kind === 'composer' || origin?.kind === 'bridge') && e.turnId === undefined && !mainTurnRunning) personPromptAt = await $.clock.now()
       if (compactAsked && !compactRequested) return next({ ...e, context: [...(e.context ?? []), PENDING_NOTE] })
       return next(e)
     }
@@ -1008,12 +1012,14 @@ export const register: Register = (on, options) => {
   // its own continuation after the compaction (TurnStartInput: "" for a turn
   // started without a typed prompt).
   on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) mainTurnRunning = true
     if (awaitingResume && e.text === '') resumedBySelf = true
     return next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
     if ((e as unknown as { agentId?: string }).agentId !== undefined) return next(e)
+    mainTurnRunning = false
     // A turn ended: the next reading is the rewritten conversation's.
     staleTokens = undefined
     if (!compactAsked && (await read($, compactPending))) compactAsked = true
