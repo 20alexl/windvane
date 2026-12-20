@@ -101,6 +101,64 @@ def test_foreign_malformed_or_unfinished_tail_suppresses_the_prior_reading(tmp_p
         write_rollout(tmp_path, *sample(175_000))
 
 
+def test_only_a_new_measurement_can_restore_pressure_after_a_rollback(tmp_path):
+    prior = [event("task_started", turn_id="one"), *sample(165_000),
+             event("task_started", turn_id="removed"), event("thread_rolled_back", num_turns=1)]
+    assert reading(tmp_path, *prior) is None
+    request, echo = sample(41_000)
+    request["payload"]["turn_id"] = "new"
+    start = event("task_started", turn_id="new", model_context_window=200_000)
+    assert reading(tmp_path, *prior, start, request) is None
+    fresh = reading(tmp_path, *prior, start, request, echo)
+    assert fresh and (fresh.used, fresh.window) == (41_000, 200_000)
+
+
+def test_weekly_budget_in_the_primary_slot_is_independent_of_context(tmp_path):
+    from windvane.codex.usage import read_status
+
+    reset = int(time.time()) + 3600
+    rate = {"window_minutes": 10_080, "used_percent": 96.5, "resets_at": reset}
+    limits = {"primary": rate, "secondary": None, "credits": "private", "plan_type": "private"}
+    path = write_rollout(tmp_path, event("token_count", rate_limits=limits, info=None))
+    usage, budget = read_status(path, session_key("main"), str(tmp_path), "")
+    assert usage is None
+    assert budget == {"rate_limits": {"seven_day": {"pct": 96.5, "resets_at": reset}}}
+
+
+def test_budget_updates_do_not_erase_or_refresh_a_measured_response(tmp_path):
+    from windvane.codex.usage import read_status
+
+    reset = int(time.time()) + 1800
+    limits = {"primary": {"window_minutes": 45, "used_percent": 90, "resets_at": reset},
+              "secondary": {"window_minutes": 300, "used_percent": 99, "resets_at": reset + 20}}
+    request, echo = sample(41_000)
+    first = reading(tmp_path, request, echo)
+    path = write_rollout(tmp_path, request, echo, event("token_count", rate_limits=limits, info=None))
+    usage, budget = read_status(path, session_key("main"), str(tmp_path), "alpha")
+    assert first and usage == first
+    assert budget == {"rate_limits": {"five_hour": {"pct": 99, "resets_at": reset + 20},
+                                      "45_minute": {"pct": 90, "resets_at": reset}}}
+
+
+def test_unknown_or_ambiguous_budget_cannot_revive_an_older_reading(tmp_path):
+    from windvane.codex.usage import read_status
+
+    now = int(time.time())
+    rate = {"window_minutes": 300, "used_percent": 94, "resets_at": now + 3600}
+    recent = event("token_count", rate_limits={"primary": rate})
+    stale = {**recent, "timestamp": "2024-01-01T00:00:00.000Z"}
+    conflict = {"primary": rate, "secondary": {**rate, "used_percent": 3}}
+    for last in (stale, event("token_count", thread_id="foreign", rate_limits={"primary": rate}),
+                 event("token_count", rate_limits=None),
+                 event("token_count", rate_limits={"primary": {**rate, "window_minutes": None}}),
+                 event("token_count", rate_limits={"primary": {**rate, "resets_at": now}}),
+                 event("token_count", rate_limits={"primary": {**rate, "used_percent": True}}),
+                 event("token_count", rate_limits={"primary": {**rate, "used_percent": 101}}),
+                 event("token_count", rate_limits=conflict)):
+        path = write_rollout(tmp_path, recent, last)
+        assert read_status(path, session_key("main"), str(tmp_path), "alpha")[1] is None
+
+
 def test_skipping_a_long_prefix_preserves_a_complete_pair(tmp_path):
     large = row("response_item", content="x" * 300_000)
     assert reading(tmp_path, large, *sample(180_000)).used == 180_000

@@ -159,7 +159,7 @@ def _maybe_bank_draft(state: dict, data: dict, project_dir: str, deliberate: boo
         # An earlier deliberate save the session has edited past is refreshed
         # from the same draft before the automatic entry is banked.
         _draft.refresh_deliberate(record, project_dir, c._session_id, transcript, state)
-        _draft.bank(record, c._session_id, trigger="stop")
+        _draft.bank(record, c._session_id, trigger="stop", turn_id=data.get("turn_id", ""))
     except Exception:
         return False
     db["at"] = time.time()
@@ -178,15 +178,22 @@ def _hook_stop(project_dir: str) -> None:
 
             state = load_state()
             if c.is_codex():
+                from windvane.codex.turns import new_message
+
                 c.note_rollout_path(state, data)
                 facts = state.setdefault("codex", {})
                 turn = data.get("turn_id")
-                if turn and turn == facts.get("stop_turn"):
+                if not new_message(facts, "stop", turn, last_message):
                     return
+                revised = turn and turn == facts.get("stop_turn")
                 facts["stop_turn"] = turn
                 facts["last_reply"] = last_message
                 facts["last_reply_at"] = time.time()
                 save_state(state)
+                if revised:
+                    # A Stop hook may have requested another sample in this
+                    # turn. Refresh its reply without closing or banking twice.
+                    return
             files_edited = state.get("files_edited_this_session", [])
 
             # A subagent's stop must not write the parent project's ring:
@@ -220,6 +227,9 @@ def _hook_stop(project_dir: str) -> None:
                     "mistakes": ctx["mistakes"],
                 }
 
+                if c.is_codex() and data.get("turn_id"):
+                    handoff["metadata"] = {"codex_turn_id": data["turn_id"]}
+
                 # Durable store: MANUAL handoffs own the history ring; this
                 # auto only contends for the latest pointer (and a trivial
                 # one -- 0 files, 0 decisions -- is dropped entirely), so it
@@ -247,7 +257,12 @@ def _hook_stop(project_dir: str) -> None:
 
                     _st = load_state()
                     _deliberate = _turn_banked_deliberately(_st)
+                    if c.is_codex():
+                        ps = _cp.pressure_state(_st)
+                        _deliberate = _deliberate or ps["last_manual_checkpoint_at"] > ps["last_stop_at"]
                     _cp.note_stop(_st, str(last_message or ""))
+                    if c.is_codex() and (_deliberate or _st["pressure"].get("milestone_pending")):
+                        _st["pressure"]["stops_since_checkpoint"] = 0
                     # Close the turn for the stall ladder: judged by effect
                     # (windvane.stall), strikes staged for the next injection
                     # point (delivered in autonomy mode only).

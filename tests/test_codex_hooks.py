@@ -140,6 +140,79 @@ def test_resume_stop_and_fresh_boundaries(project):
     assert not (Path(os.environ["WINDVANE_DIR"]) / "sessions" / "ambient.json").exists()
 
 
+def test_steer_replaces_prompt_in_the_same_turn_without_replaying_a_retry(project):
+    _run(project, "SessionStart", source="startup")
+    for text in ("Check the patch", "Wait for review", "Check the patch", "Wait for review"):
+        _run(project, "UserPromptSubmit", turn_id="a", prompt=text)
+    state = _state()
+    assert state["last_prompt"] == "Wait for review"
+    assert state["codex"]["first_prompt"] == "Check the patch"
+    assert state["prompts_this_session"] == 2
+    _run(project, "UserPromptSubmit", turn_id="a", prompt="Child only", agent_id="child")
+    assert _state() == state
+    _run(project, "UserPromptSubmit", turn_id="b", prompt="Wait for review")
+    _run(project, "UserPromptSubmit", turn_id="a", prompt="Check the patch")
+    assert _state()["prompts_this_session"] == 3
+    assert _state()["last_prompt"] == "Wait for review"
+
+
+def test_prompt_records_host_permission_mode_without_inferring_it_from_text(project):
+    _run(project, "SessionStart", source="startup")
+    _run(project, "UserPromptSubmit", turn_id="a", prompt="Approved", permission_mode="never")
+    assert _state()["run"]["permission_mode"] == "never"
+
+
+def test_revised_stop_updates_the_reply_once_without_counting_another_turn(project):
+    _run(project, "SessionStart", source="startup")
+    _run(project, "UserPromptSubmit", turn_id="one", prompt="Check the patch")
+    _run(project, "Stop", turn_id="one", last_assistant_message="First pass")
+    first = _state()
+    _run(project, "Stop", turn_id="one", last_assistant_message="Final pass", stop_hook_active=True)
+    revised = _state()
+    assert revised["codex"]["last_reply"] == "Final pass"
+    assert revised["pressure"]["stops_total"] == 1
+    assert revised["last_session_end"] == first["last_session_end"]
+    assert revised["stall"] == first["stall"]
+    _run(project, "Stop", turn_id="one", last_assistant_message="First pass")
+    _run(project, "Stop", turn_id="one", last_assistant_message="Final pass", stop_hook_active=True)
+    assert _state() == revised
+
+
+def test_revised_stop_bridges_lag_until_a_newer_final_reply_lands(project):
+    from windvane import draft
+
+    path = project / "rollout.jsonl"
+    header = {"type": "session_meta", "payload": {"id": "main", "cwd": str(project)}}
+    context = {"type": "turn_context", "payload": {"turn_id": "one"}}
+
+    def capture(timestamp, text):
+        final = {"type": "event_msg", "timestamp": timestamp, "payload": {
+            "type": "item_completed", "turn_id": "one", "item": {"type": "AgentMessage",
+            "phase": "final_answer", "content": [{"type": "Text", "text": text}]}}}
+        path.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in (header, context, final)))
+        record = draft.draft(str(project), session_key("main"), str(path), _state())
+        return record["handoff_summary"]
+
+    _run(project, "SessionStart", source="startup")
+    _run(project, "UserPromptSubmit", turn_id="one", prompt="Check the patch")
+    _run(project, "Stop", turn_id="one", last_assistant_message="Next: check the patch.")
+    _run(project, "Stop", turn_id="one", last_assistant_message="Next: run the tests.")
+    assert capture("2020-01-01T00:00:00Z", "Next: check the patch.") == "Next: run the tests."
+    assert capture("2099-01-01T00:00:00Z", "Next: review the tests.") == "Next: review the tests."
+
+
+def test_late_revisions_to_an_older_turn_cannot_displace_the_latest_turn(project):
+    _run(project, "SessionStart", source="startup")
+    for turn in ("first", "second"):
+        _run(project, "UserPromptSubmit", turn_id=turn, prompt=turn)
+        _run(project, "Stop", turn_id=turn, last_assistant_message=turn)
+    _run(project, "UserPromptSubmit", turn_id="first", prompt="Stale steer")
+    _run(project, "Stop", turn_id="first", last_assistant_message="Stale revision")
+    state = _state()
+    assert state["codex"]["last_reply"] == state["last_prompt"] == "second"
+    assert state["pressure"]["stops_total"] == state["prompts_this_session"] == 2
+
+
 def test_tool_project_survives_stop_until_session_end(project):
     # A shared MCP process may be running from a different project.
     assert Path.cwd() != project

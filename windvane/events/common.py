@@ -290,12 +290,32 @@ def note_rollout_path(state: dict, data: dict) -> None:
 
 def codex_pressure(state: dict, project_dir: str) -> str:
     """Only the outer Codex handler delivers a warning and saves the latches."""
-    try:
-        from windvane import pressure
+    from windvane import pressure, stall
 
-        return pressure.nudge(state, _session_id, project_dir)[0]
+    notes = []
+    try:
+        work = session_project(project_dir, state)
+        st = stall.stall_state(state)
+        pending = st.get("pending") or {}
+        if st.pop("pending_halt", False):
+            st["pending"] = None
+            if stall.halted(state) and stall.autonomy_on(state, work):
+                notes.append(f"<windvane-halt>HALTED. {stall.codex_halt_text(_session_id)}</windvane-halt>")
+        elif pending:
+            bearings = []
+            if pending.get("strike", 0) >= 2 and stall.autonomy_on(state, work):
+                record, _ = _banner_checkpoint(project_dir, work, "resume", False, "")
+                if record:
+                    bearings.extend(_format_restored_context(record))
+                bearings.extend(_rules_block(work))
+            notes.append(stall.nudge(state, bearings, work, codex=True)[0])
     except Exception:
-        return ""
+        pass
+    try:
+        notes.append(pressure.nudge(state, _session_id, project_dir)[0])
+    except Exception:
+        pass
+    return "\n".join(filter(None, notes))
 
 
 def mark_session_started(
@@ -660,7 +680,7 @@ def get_checkpoint_data(project_dir: str = "") -> dict:
     return {}
 
 
-def get_handoff_data(project_dir: str = "") -> dict:
+def get_handoff_data(project_dir: str = "", *, exclude=()) -> dict:
     """Load the latest handoff -- nearest project first, then ancestor projects,
     then the global slot. Uses the durable ring-buffer store with the walk-up
     resolver so a sub-project's own handoff is never shadowed by the shared
@@ -670,7 +690,7 @@ def get_handoff_data(project_dir: str = "") -> dict:
 
         # A tool can save without a session ID. Pressure checks must see
         # that save even when the calling session has its own older draft.
-        return _hs.read_latest(_handoff_candidate_dirs(project_dir), max_age_hours=48) or {}
+        return _hs.read_latest(_handoff_candidate_dirs(project_dir), max_age_hours=48, exclude=exclude) or {}
     except Exception:
         return {}
 
@@ -784,7 +804,7 @@ def _resolve_session_project(project_dir: str, files: list) -> str:
 # ============================================================================
 
 
-def _subtree_manual_handoff(project_dir: str) -> dict:
+def _subtree_manual_handoff(project_dir: str, *, exclude=()) -> dict:
     """Newest MANUAL handoff across the workspace SUBTREE (descendant project
     rings). The walk-up resolver only looks at ancestors, so a fresh session
     opened at the workspace root could only ever see the root ring -- while
@@ -807,7 +827,7 @@ def _subtree_manual_handoff(project_dir: str) -> dict:
         hist = _hs.read_history(dirs)
         now = time.time()
         for h in hist:  # newest first
-            if h.get("kind") != "manual":
+            if h.get("kind") != "manual" or h in exclude:
                 continue
             ts = h.get("created", h.get("created_at", 0)) or 0
             if (now - ts) / 3600 <= 14 * 24:
@@ -817,7 +837,29 @@ def _subtree_manual_handoff(project_dir: str) -> dict:
         return {}
 
 
-def _own_session_checkpoint(dirs: list, session_id: str, transcript_path: str) -> tuple:
+def _codex_removals(sid: str) -> tuple[set, set]:
+    """A missing or partial rollout is not evidence against a checkpoint."""
+    if not sid or not sid.endswith("-codex") or sid != _session_id:
+        return set(), set()
+    from windvane.codex.rollout import read_rollout
+
+    state = load_state()
+    path = (state.get("run") or {}).get("codex_transcript_path", "")
+    source = read_rollout(path, sid, state.get("active_project") or get_project_dir())
+    if source.valid and source.tail_intact:
+        return source.removed_turns, source.removed_tasks
+    return set(), set()
+
+
+def _removed_entry(entry: dict, removed: tuple[set, set]) -> bool:
+    turns, tasks = removed
+    if not turns and not tasks:
+        return False
+    turn = (entry.get("metadata") or {}).get("codex_turn_id")
+    return turn in turns if turn else entry.get("task_id") in tasks
+
+
+def _own_session_checkpoint(dirs: list, session_id: str, transcript_path: str, *, removed=None) -> tuple:
     """This session's newest deliberate checkpoint that is still on the
     transcript's live branch, and the newer ones of its own it skipped
     because the user rewound past them. (None, []) when the session has no
@@ -848,9 +890,11 @@ def _own_session_checkpoint(dirs: list, session_id: str, transcript_path: str) -
             except Exception:
                 on_branch, everywhere = set(), set()
         skipped = []
+        if removed is None:
+            removed = _codex_removals(sid)
         for h in mine:
             tid = str(h.get("task_id") or "")
-            if tid and tid in everywhere and tid not in on_branch:
+            if (tid and tid in everywhere and tid not in on_branch) or _removed_entry(h, removed):
                 skipped.append(h)  # saved, then rewound past
                 continue
             return h, skipped
@@ -862,12 +906,15 @@ def _own_session_checkpoint(dirs: list, session_id: str, transcript_path: str) -
 def _session_restore(dirs: list, sid: str, transcript: str, project: str) -> tuple:
     """A deliberate save wins. A draft can lose the shared latest slot to
     another session, so PreCompact also keeps one in this session's state."""
-    own, skipped = _own_session_checkpoint(dirs, sid, transcript)
+    removed = _codex_removals(sid)
+    own, skipped = _own_session_checkpoint(dirs, sid, transcript, removed=removed)
     if own or not sid or sid != _session_id:
         return own, skipped
     draft = load_state().get("compact_draft") or {}
     cutoff = time.time() - 48 * 3600
-    if draft.get("session_id") == sid and draft.get("created", 0) >= cutoff:
+    if _removed_entry(draft, removed):
+        skipped.append(draft)
+    elif draft.get("session_id") == sid and draft.get("created", 0) >= cutoff:
         saved = draft.get("project_path", "")
         if not project or _normalize_path(saved) == _normalize_path(project) or _project_hash_dir(saved) in dirs:
             return draft, skipped
@@ -877,6 +924,10 @@ def _session_restore(dirs: list, sid: str, transcript: str, project: str) -> tup
 
     for entry in ck.read_history(dirs, limit=None):
         if entry.get("kind") == "auto" and entry.get("session_id") == sid and ck._created_ts(entry) >= cutoff:
+            if _removed_entry(entry, removed):
+                if entry not in skipped:
+                    skipped.append(entry)
+                continue
             return entry, skipped
     return None, skipped
 
@@ -956,6 +1007,9 @@ def _format_restored_full(entry: dict, skipped: "list | None" = None) -> list[st
     except Exception:
         pass
     for s in (skipped or []):
+        if is_codex():
+            out.append(f"  Skipped {s.get('task_id') or 'a draft'} from a removed turn.")
+            continue
         out.append(
             f"  Skipped: {s.get('task_id', '?')} \"{_truncate(str(s.get('task_description') or s.get('summary') or ''), 80)}\""
             " sits on a rewound branch of this conversation (saved, then rewound past); not restored"
@@ -1948,12 +2002,13 @@ def _banner_checkpoint(project_dir: str, work_project: str, source: str, has_res
     if restored:
         return restored, skipped
     restored = {}
+    exclude = skipped if is_codex() else ()
     if has_resume_files:
-        restored = get_handoff_data(work_project)
+        restored = get_handoff_data(work_project, exclude=exclude)
     if not restored:
-        restored = _subtree_manual_handoff(project_dir)
+        restored = _subtree_manual_handoff(project_dir, exclude=exclude)
     if not restored:
-        restored = get_handoff_data(project_dir)
+        restored = get_handoff_data(project_dir, exclude=exclude)
     return _not_this_sessions(restored, _session_id), skipped
 
 

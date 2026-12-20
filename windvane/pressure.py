@@ -838,20 +838,20 @@ def note_restored(state: dict, entry: Optional[dict]) -> None:
 def _codex_assessment(state: dict, session_id: str, project_dir: str) -> dict:
     """Mark against the native limit and show fill against the reported window."""
     from windvane.codex.limits import effective_limit
-    from windvane.codex.usage import pressure_band, read_usage
+    from windvane.codex.usage import pressure_band, read_status
 
     run = state.get("run") or {}
     ps = state.get("pressure") or {}
     since = max(ps.get("codex_usage_since", 0), ps.get("compacted_at", 0))
-    reading = read_usage(run.get("codex_transcript_path", ""), session_id, project_dir,
-                         ps.get("codex_model", ""), since=since, sample=ps.get("codex_sample"))
+    reading, budget = read_status(run.get("codex_transcript_path", ""), session_id, project_dir,
+                                  ps.get("codex_model", ""), since=since, sample=ps.get("codex_sample"))
     if not reading:
-        return {"source": "codex", "band": "nodata"}
+        return {"source": "codex", "band": "nodata", "budget": budget}
     used, window = reading.used, reading.window
     limit = effective_limit(window, reading.cwd or project_dir)
     band = pressure_band(used, window, project_dir, limit=limit)
     return {"source": "codex", "band": band, "used": used, "window": window,
-            "fill_pct": _pct(used, window), "limit": limit, "ts": reading.ts}
+            "fill_pct": _pct(used, window), "limit": limit, "ts": reading.ts, "budget": budget}
 
 
 def _codex_text(a: dict, *, saved: bool = False) -> str:
@@ -1183,7 +1183,7 @@ def _latch_set(ps: dict, kind: str, value: int) -> None:
         ps["budget_noticed_reset"][kind] = value
 
 
-def budget_nudges(state: dict, mirror: Optional[dict], project_dir: str = "") -> list[str]:
+def budget_nudges(state: dict, mirror: Optional[dict], project_dir: str = "", *, codex: bool = False) -> list[str]:
     """Once per window (keyed by resets_at), per window kind: the 5-hour
     window at ``budget_five_hour_pct``, the weekly at ``budget_seven_day_pct``,
     any other kind at ``budget_pct``. Absent fields (API-key sessions) mean
@@ -1202,7 +1202,7 @@ def budget_nudges(state: dict, mirror: Optional[dict], project_dir: str = "") ->
         except (TypeError, ValueError):
             resets_i = 0
         key, default = _KIND_KNOBS.get(kind, ("budget_pct", BUDGET_PCT))
-        threshold = _knob_positive(key, default, project_dir)
+        threshold = _knob_positive(key, default, project_dir, include_plugin=not codex)
         if pct_f < threshold:
             continue
         # Same window already announced (same reset stamp) -> quiet.
@@ -1212,7 +1212,13 @@ def budget_nudges(state: dict, mirror: Optional[dict], project_dir: str = "") ->
         if not resets_i and seen == -1:
             continue
         _latch_set(ps, kind, resets_i or -1)
-        out.append(budget_text(kind, pct_f, resets_i))
+        if codex:
+            reset = _fmt_reset(resets_i)
+            when = f", resets {reset}" if reset else ""
+            out.append(f"<windvane-context>Usage budget. The {kind_words(kind)} window is at {pct_f:.0f}%{when}. "
+                       "Finish the current step and save a checkpoint before the limit.</windvane-context>")
+        else:
+            out.append(budget_text(kind, pct_f, resets_i))
     return out
 
 
@@ -1227,6 +1233,19 @@ def not_recording_text() -> str:
     )
 
 
+def _codex_nudges(ps: dict, a: dict, project_dir: str) -> tuple[str, bool]:
+    band = a["band"]
+    if band in ("early", "headsup", "checkpoint") and not ps[band + "_done"]:
+        ps["early_done"] = True
+        if band != "early":
+            ps["headsup_done"] = True
+        if band == "checkpoint":
+            ps["checkpoint_done"] = True
+        # A deliberate save can precede the first hook to see this sample.
+        return (_codex_text(a) if a["ts"] > ps["last_manual_checkpoint_at"] else ""), True
+    return _step_reminders(ps, project_dir, [], False, codex=True)
+
+
 def nudge(state: dict, session_id: str, project_dir: str = "") -> tuple[str, bool]:
     """Return (text, state_changed). Text is "" when nothing is due.
 
@@ -1238,19 +1257,9 @@ def nudge(state: dict, session_id: str, project_dir: str = "") -> tuple[str, boo
     ps = pressure_state(state)
     a = current_assessment(state, session_id, project_dir)
     if a.get("source") == "codex":
-        band = a["band"]
-        if band not in ("early", "headsup", "checkpoint") or ps[band + "_done"]:
-            return "", False
-        ps["early_done"] = True
-        if band != "early":
-            ps["headsup_done"] = True
-        if band == "checkpoint":
-            ps["checkpoint_done"] = True
-        # PostToolUse can be the first hook to see the measurement that led
-        # to a deliberate save. Count that band as answered.
-        if a["ts"] <= ps["last_manual_checkpoint_at"]:
-            return "", True
-        return _codex_text(a), True
+        note, changed = _codex_nudges(ps, a, project_dir)
+        budget = budget_nudges(state, a.get("budget"), project_dir, codex=True)
+        return "\n".join(filter(None, [note, *budget])), changed or bool(budget)
     changed = False
     texts: list[str] = []
 
@@ -1318,6 +1327,11 @@ def nudge(state: dict, session_id: str, project_dir: str = "") -> tuple[str, boo
         if a["band"] not in ("clear",) and not _ring_compact_now_after(project_dir, float(cpd.get("at") or 0.0)) and not texts:
             texts.append(compact_choice_text(str(cpd.get("fill_pct") or a.get("fill_pct") or "?")))
 
+    return _step_reminders(ps, project_dir, texts, changed)
+
+
+def _step_reminders(ps: dict, project_dir: str, texts: list[str], changed: bool,
+                    *, codex: bool = False) -> tuple[str, bool]:
     # A closed step with no deliberate checkpoint behind it. Delivered once;
     # a checkpoint that landed since the claim answers it silently.
     mp = ps.get("milestone_pending")
@@ -1352,14 +1366,21 @@ def nudge(state: dict, session_id: str, project_dir: str = "") -> tuple[str, boo
             ps["milestone_nudged_at"] = time.time()
             texts.append(milestone_text(str(mp.get("quote", "")), str(mp.get("kind", "claim"))))
 
-    cadence = _knob_positive("checkpoint_cadence", CADENCE_STOPS, project_dir)
+    cadence = _knob_positive("checkpoint_cadence", CADENCE_STOPS, project_dir, include_plugin=not codex)
     stops = int(ps.get("stops_since_checkpoint", 0))
     if stops >= cadence and not texts:
         # Re-arm rather than latch: fires again after another full cadence
         # until a deliberate save resets the count.
         ps["stops_since_checkpoint"] = 0
         changed = True
-        texts.append(cadence_text(stops))
+        if codex:
+            texts.append(
+                f"<windvane-context>Checkpoint fallback. {stops} {'turn has' if stops == 1 else 'turns have'} passed without a checkpoint "
+                "or completed step. Save the current draft with the checkpoint tool, operation save, "
+                "and record the next step.</windvane-context>"
+            )
+        else:
+            texts.append(cadence_text(stops))
 
     return ("\n".join(texts), changed)
 

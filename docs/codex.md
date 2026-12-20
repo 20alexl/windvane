@@ -60,11 +60,11 @@ The plugin explicitly selects `./codex/hooks.json`. The manual block registers t
 | Event | What windvane does |
 |---|---|
 | `SessionStart` | Binds the project and shows rules and an available checkpoint. |
-| `UserPromptSubmit` | Records the prompt and supplies relevant reminders. |
+| `UserPromptSubmit` | Records distinct prompts and steers, and supplies relevant reminders. |
 | `PreToolUse` | Checks rules and edit targets. A matching rule can deny an unattended call. |
 | `PostModelRequest` | Records the latest completed main-thread sample for context reminders. |
 | `PostToolUse` | Records supported tool outcomes, including shell commands, patches and MCP calls. |
-| `Stop` | Records the last reply and keeps the project for the next turn. |
+| `Stop` | Records the latest reply, counts the turn once and keeps the project for the next turn. |
 | `SessionEnd` | Ends the session binding. |
 | `PreCompact` | Banks a draft when there is enough evidence. |
 | `PostCompact` | Resets context pressure tracking. |
@@ -84,6 +84,20 @@ Reminders reach the model after a tool call or at the next prompt. Each mark fir
 Windvane reads `model_auto_compact_token_limit` from `$CODEX_HOME/config.toml` (normally `~/.codex/config.toml`) and trusted project layers. It never changes those settings. Python 3.10 can read a simple top-level integer before any tables. Use Python 3.11 or newer for full TOML and project trust settings.
 
 For the usual total-token policy, Codex caps this setting at 90% of the raw window. Windvane estimates that cap from the reported window, assuming the usual 95% usable fraction. Without a configured limit it uses the estimated cap. Model-specific metadata, a different accounting policy, managed settings, CLI profiles and launch overrides can change the actual trigger. One fixed limit can cause early compaction on larger models.
+
+## Checkpoint and budget reminders
+
+When a plan step changes from open to complete, windvane waits for the turn to finish before suggesting a save. A closing statement needs supporting work such as an edit or commit. A deliberate save answers the reminder. The fallback runs after `checkpoint_cadence` turns without a save or a finished step, even if Codex supplied no context reading.
+
+When a fresh local usage record reports the percentage, duration and future reset time, windvane can warn once per window and reset. It recognizes five-hour and weekly budgets by duration in either slot. The settings are `budget_five_hour_pct`, `budget_seven_day_pct` and `budget_pct` for other durations. Missing or conflicting data supplies no estimate. A budget warning never starts or schedules another turn.
+
+With autonomy enabled, a run that repeatedly makes no progress gets a warning and then a reminder of its checkpoint and rules. At the configured strike cap, windvane blocks ordinary tool calls. Save a checkpoint, explain the blocker and stop. A person can release the run from the checkout with `python -m windvane.stall release SESSION_ID`, using the windvane session ID in the halt message. Attended runs receive no strike reminders. Prompt wording alone never grants permission.
+
+## Restoring after a rollback
+
+When the local session file identifies a removed turn, automatic restore skips that turn's saves and drafts. Earlier saves can also be identified from a completed windvane checkpoint receipt. A missing event, an unknown fork history or a rollback beyond the available tail cannot prove which save was removed. Windvane leaves the records in history. You can still select a specific task ID or positive history index. Context and budget reminders wait for fresh evidence after a rollback.
+
+Distinct messages can arrive in one turn. Codex does not always supply a separate delivery ID. Windvane treats identical recent messages of the same kind in the same turn as retries. A revised final answer updates the recorded reply without counting a second turn.
 
 ## Optional terminal meter
 

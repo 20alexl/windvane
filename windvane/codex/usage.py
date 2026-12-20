@@ -9,6 +9,7 @@ from windvane.codex.limits import effective_limit
 from windvane.codex.rollout import read_rollout
 
 _MAX_AGE = 300  # Don't advise on an idle session until it has another measurement.
+_BUDGET_KINDS = {300: "five_hour", 10_080: "seven_day"}
 
 
 @dataclass(frozen=True)
@@ -99,14 +100,63 @@ def _estimate(usage, info, ts: float, expected_window) -> Usage | None:
 
 def read_usage(path: str, session_id: str, project: str, model: str, *, since: float = 0,
                sample: dict | None = None) -> Usage | None:
+    return read_status(path, session_id, project, model, since=since, sample=sample)[0]
+
+
+def read_status(path: str, session_id: str, project: str, model: str, *, since: float = 0,
+                sample: dict | None = None) -> tuple[Usage | None, dict | None]:
+    """Read context and budget from one project-bound, bounded tail."""
+    if not path:
+        return None, None
+    rollout = read_rollout(path, session_id, project, limit=256 << 10)
+    if not rollout.valid or not rollout.tail_intact:
+        return None, None
+    rows = rollout.rows[rollout.after_rewind:]
+    now = time.time()
+    reading = _context(rows, rollout.meta["id"], model, since, sample, now)
+    usage = replace(reading, cwd=rollout.meta["cwd"]) if reading else None
+    return usage, _budget(rows, rollout.meta["id"], since, now)
+
+
+def _budget(rows: list[dict], thread: str, since: float, now: float) -> dict | None:
+    """Only the latest token event speaks for the account. Drop all non-window fields."""
+    for row in reversed(rows):
+        payload = row["payload"]
+        if row["type"] != "event_msg" or payload.get("type") != "token_count":
+            continue
+        ts = _timestamp(row)
+        limits = payload.get("rate_limits")
+        if (not isinstance(limits, dict) or payload.get("thread_id", thread) != thread
+                or not since < ts <= now or now - ts > _MAX_AGE):
+            return None
+        windows = {}
+        for slot in ("primary", "secondary"):
+            window = limits.get(slot)
+            if not isinstance(window, dict):
+                continue
+            minutes = window.get("window_minutes")
+            pct = window.get("used_percent")
+            reset = window.get("resets_at")
+            if (type(minutes) is not int or not 0 < minutes < 2**63
+                    or type(pct) not in (int, float) or not 0 <= pct <= 100
+                    or type(reset) is not int or not now < reset < 2**63):
+                continue
+            # The weekly limit can occupy the primary slot by itself.
+            kind = _BUDGET_KINDS.get(minutes, f"{minutes}_minute")
+            reading = {"pct": pct, "resets_at": reset}
+            if kind in windows and windows[kind] != reading:
+                return None  # The two slots disagree on the same window.
+            windows[kind] = reading
+        return {"rate_limits": windows} if windows else None
+    return None
+
+
+def _context(rows: list[dict], thread: str, model: str, since: float,
+             sample: dict | None, now: float) -> Usage | None:
     """Pair a fresh per-response record with its own window. Never fall back
     to an earlier response across a reset, retry or incomplete measurement."""
-    if not path or not model or not model.strip():
+    if not model or not model.strip():
         return None
-    rollout = read_rollout(path, session_id, project, limit=256 << 10)
-    if not rollout.valid or not rollout.tail_intact or rollout.rewound:
-        return None
-    now = time.time()
     if sample is not None and not (sample and since < sample["at"] <= now and now - sample["at"] <= _MAX_AGE):
         return None
     ts = 0
@@ -115,7 +165,7 @@ def read_usage(path: str, session_id: str, project: str, model: str, *, since: f
     turn = window = window_turn = None
     model_matches = True
     pending = result = None
-    for row in rollout.rows:
+    for row in rows:
         payload = row["payload"]
         kind = payload.get("type") if row["type"] == "event_msg" else row["type"]
         item = payload.get("item")
@@ -152,7 +202,7 @@ def read_usage(path: str, session_id: str, project: str, model: str, *, since: f
                         or not isinstance(usage, dict)
                         or any(usage.get(k) != v for k, v in sample["usage"].items())):
                     continue
-            if (model_matches and payload.get("model") == model and payload.get("thread_id") == rollout.meta["id"]
+            if (model_matches and payload.get("model") == model and payload.get("thread_id") == thread
                     and (turn is None or payload.get("turn_id") == turn)
                     and since < ts <= now and now - ts <= _MAX_AGE):
                 pending = payload.get("usage")
@@ -161,6 +211,8 @@ def read_usage(path: str, session_id: str, project: str, model: str, *, since: f
                     # and matching response already identify this reading.
                     result = _measurement(pending, window, sample["at"])
         elif kind == "token_count":
+            if payload.get("info") is None and isinstance(payload.get("rate_limits"), dict):
+                continue  # A budget-only update has no context measurement.
             result = _estimate(pending, payload.get("info"), ts, window)
             pending = None
-    return replace(result, cwd=rollout.meta["cwd"]) if result else None
+    return result

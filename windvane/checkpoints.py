@@ -531,11 +531,14 @@ def read_history(candidate: Sequence[Optional[Path]], *, limit: Optional[int] = 
     return out if limit is None else out[:limit]
 
 
-def read_latest(candidate: Sequence[Optional[Path]], *, max_age_hours: Optional[float] = None) -> Optional[dict]:
+def read_latest(candidate: Sequence[Optional[Path]], *, max_age_hours: Optional[float] = None,
+                exclude=()) -> Optional[dict]:
     """The newest DELIBERATE record across the candidate rings, else the
     newest of any kind. ``max_age_hours`` bounds automatic records; a
     deliberate one gets at least 14 days."""
     hist = read_history(candidate)
+    if exclude:
+        hist = [entry for entry in hist if entry not in exclude]
     if max_age_hours is not None:
         manual_cut = max(float(max_age_hours), MANUAL_MAX_AGE_HOURS)
 
@@ -622,6 +625,7 @@ class ContextGuard:
         handoff_context_needed: Optional[list] = None,
         handoff_warnings: Optional[list] = None,
         drafted_fields: Optional[list] = None,
+        codex_turn_id: Optional[str] = None,
     ) -> Response:
         """Save a checkpoint (the task file and a deliberate ring record).
 
@@ -635,6 +639,8 @@ class ContextGuard:
         metadata: dict = {"project_path": project_path} if project_path else {}
         if drafted_fields:
             metadata["drafted_fields"] = list(drafted_fields)
+        if codex_turn_id and session_host(session_id()) == "codex":
+            metadata["codex_turn_id"] = codex_turn_id
         checkpoint = TaskCheckpoint(
             task_id=task_id,
             task_description=task_description,
@@ -809,7 +815,7 @@ class ContextGuard:
                     except Exception:
                         data, rewound = None, []
                     if data is None:
-                        data = read_latest(dirs)
+                        data = read_latest(dirs, exclude=rewound if session_host(sid) == "codex" else ())
             except Exception:
                 data = None
 
@@ -845,6 +851,10 @@ class ContextGuard:
                     suggestions=["checkpoint(save) when a task begins"],
                 )
             data = json.loads(checkpoint_file.read_text(encoding="utf-8"))
+            if (not task_id and rewound and session_host(session_id()) == "codex"
+                    and any(entry.get("task_id") and entry["task_id"] == data.get("task_id") for entry in rewound)):
+                return Response(status="not_found", confidence="high", work_log=work_log,
+                                reasoning="No checkpoint found on the current branch.")
 
         age_hours = (time.time() - _created_ts(data)) / 3600
         work_log.what_worked.append(f"checkpoint restored from {age_hours:.1f} hours ago")
@@ -852,6 +862,9 @@ class ContextGuard:
         if age_hours > 24:
             warnings.append(f"Checkpoint is {age_hours:.0f} hours old - verify it's still relevant")
         for _r in rewound:
+            if session_host(session_id()) == "codex":
+                warnings.append(f"Skipped {_r.get('task_id') or 'a draft'} from a removed turn.")
+                continue
             warnings.append(
                 f"Skipped {_r.get('task_id', '?')} \"{str(_r.get('task_description') or _r.get('summary') or '')[:80]}\": "
                 "saved by this session on a branch of the conversation that was rewound past; "

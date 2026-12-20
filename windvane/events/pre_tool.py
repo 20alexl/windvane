@@ -457,7 +457,12 @@ def _denied_by_the_halt(data: dict) -> bool:
         return False
     _stall.note_denied(state)
     save_state(state)
-    emit_deny(_stall.deny_reason(state, tool_name))
+    from windvane.events import common
+
+    if common.is_codex():
+        emit_deny(_stall.codex_halt_text(common._session_id))
+    else:
+        emit_deny(_stall.deny_reason(state, tool_name))
     return True
 
 

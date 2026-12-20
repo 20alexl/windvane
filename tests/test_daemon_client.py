@@ -164,6 +164,9 @@ def test_a_codex_prompt_runs_locally_when_an_older_daemon_refuses_it(tmp_path, m
             patch.setenv("WINDVANE_LIVE_MINE", "0")
             patch.setenv("WINDVANE_DEFAULT_RULES", "0")
             patch.setenv("WINDVANE_EARLY_COMPACTION", "35%")
+            patch.setenv("WINDVANE_CHECKPOINT_CADENCE", "25")
+            patch.setenv("WINDVANE_BUDGET_SEVEN_DAY_PCT", "85")
+            patch.setenv("WINDVANE_STALL_TURNS", "5")
             patch.delenv("WINDVANE_RESULT_BUDGET", raising=False)
             answer = hooks.handle({"hook_event_name": "UserPromptSubmit", "session_id": "main",
                                    "cwd": str(project), "prompt": "Check the project"})
@@ -172,6 +175,9 @@ def test_a_codex_prompt_runs_locally_when_an_older_daemon_refuses_it(tmp_path, m
         srv.close()
     assert got[0]["hook_event"] == "codex_prompt_json"
     assert got[0]["env"].get("WINDVANE_EARLY_COMPACTION") == "35%"
+    assert got[0]["env"].get("WINDVANE_CHECKPOINT_CADENCE") == "25"
+    assert got[0]["env"].get("WINDVANE_BUDGET_SEVEN_DAY_PCT") == "85"
+    assert got[0]["env"].get("WINDVANE_STALL_TURNS") == "5"
     block = json.loads(answer)["hookSpecificOutput"]
     assert block["hookEventName"] == "UserPromptSubmit"
     assert "windvane session auto-started" in block["additionalContext"]

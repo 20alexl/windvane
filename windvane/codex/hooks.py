@@ -66,9 +66,12 @@ def _payload(event: str, data: dict) -> dict:
             if not prompt:
                 raise ValueError("prompt")
             payload["prompt"] = redact(prompt)
+            payload["permission_mode"] = _field(data, "permission_mode")[:128]
         else:
             payload["last_assistant_message"] = redact(_field(data, "last_assistant_message"))[-8192:]
     elif event in ("PreCompact", "PostCompact"):
+        if event == "PreCompact":
+            payload["turn_id"] = _field(data, "turn_id")[:256]
         trigger = data["trigger"]
         if trigger not in ("auto", "manual"):
             raise ValueError("trigger")

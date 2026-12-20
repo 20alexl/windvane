@@ -327,6 +327,7 @@ def _checkpoint(warm: Warm, op: str, args: dict, raw: dict) -> str:
             handoff_context_needed=filled["handoff_context_needed"] or None,
             handoff_warnings=filled["handoff_warnings"] or None,
             drafted_fields=drafted,
+            codex_turn_id=raw.get("_codex_turn_id"),
         )
         text = response.to_formatted_string()
         if response.status != "success":
@@ -380,13 +381,20 @@ def _compact_now(warm: Warm, args: dict, raw: dict) -> str:
 
     sid, state, transcript = _d.session_inputs()
     record = _d.draft(args["project_path"], sid, transcript, state)
-    entry = _d.bank(record, sid, trigger="compact_now")
+    entry = _d.bank(record, sid, trigger="compact_now", turn_id=raw.get("_codex_turn_id", ""))
     text = _d.summary_line(entry)
     if session_host(sid) == "codex":
         text += "\nCodex compacts automatically at its limit as work continues."
         try:
-            from windvane import pressure
+            from windvane import atomic, pressure
+            from windvane.events import common
 
+            # A successful compact_now is a deliberate save. The hook for
+            # its tool result can arrive before this turn's Stop.
+            with atomic.locked(common.get_state_file()):
+                state = common.load_state()
+                pressure.note_manual_checkpoint(state)
+                common.save_state(state)
             reading = pressure.current_assessment(state, sid, args["project_path"])
             if reading.get("source") == "codex" and reading.get("limit") is not None:
                 left = max(0, reading["limit"] - reading["used"])

@@ -54,10 +54,13 @@ def _autonomy_line(project_dir: str) -> str:
         from windvane import alerts as _alerts
         from windvane import stall as _stall
 
-        if not _stall.autonomy_on(load_state()):
+        if not _stall.autonomy_on(load_state(), project_dir if c.is_codex() else ""):
             return ""
         _cap = _stall.strike_cap(project_dir)
         _where = "configured" if _alerts.alert_command(project_dir) else "NOT configured (recorded only)"
+        if c.is_codex():
+            return (f"AUTONOMY MODE. Windvane halts after {_cap} strikes. "
+                    f"Alert command {_where}. Save a checkpoint and stop if blocked.")
         return (
             f"AUTONOMY MODE: halt armed at strike {_cap} (every tool denied until released); "
             f"alert command {_where}. Park on Monitor/ScheduleWakeup rather than polling."
@@ -273,7 +276,7 @@ def _hook_session_start(project_dir: str) -> None:
                 save_state(_cst)
                 if not codex:
                     lines.append(_cp.rhythm_text(_cst, c._session_id, project_dir))
-            _auto = "" if codex else _autonomy_line(project_dir)
+            _auto = _autonomy_line(project_dir)
             if _auto:
                 lines.append(_auto)
         except Exception:

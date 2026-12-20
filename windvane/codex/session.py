@@ -57,6 +57,13 @@ def request_for(name: str, arguments: dict, meta: dict) -> dict:
         cwd = explicit.resolve()
 
     args = dict(arguments)
+    # Identity only comes from the MCP envelope, never a model argument.
+    args.pop("_codex_turn_id", None)
+    context = meta.get("x-codex-turn-metadata")
+    if name in ("checkpoint", "compact_now") and isinstance(context, dict) and context.get("thread_id") == thread:
+        turn = context.get("turn_id")
+        if isinstance(turn, str) and turn.strip() and len(turn) <= 256:
+            args["_codex_turn_id"] = turn
     if args.get("project_path"):
         project = (cwd / args["project_path"]).resolve()
         if not project.is_dir():

@@ -115,7 +115,10 @@ def pre_tool(project_dir: str) -> None:
             return
         lines = []
         if matched:
-            note = checks._rule_context(c.load_state(), data["tool_input"])
+            # A steer can contain quoted text or a teammate's request.
+            # File provenance can help a decision. A prompt cannot grant it.
+            state = c.load_state()
+            note = checks._rule_context({"created_paths": state.get("created_paths")}, data["tool_input"])
             lines.append(compliance.rule_text(matched, data["permission_mode"], note))
         if data.get("targets") and not c.check_session_active(project_dir):
             c.mark_session_started(project_dir)
@@ -169,6 +172,19 @@ def post_tool(project_dir: str) -> None:
         facts = state.setdefault("codex", {})
         facts["tools"] = history[-100:]
         if "plan" in data:
+            # A first snapshot can contain old work. Only an observed open
+            # step changing to completed closes a task in this session.
+            if not data.get("agent_id"):
+                opened = {step["step"] for step in facts.get("plan", []) if step["status"] != "completed"}
+                for step in data["plan"]:
+                    if step["status"] == "completed" and step["step"] and step["step"] in opened:
+                        from windvane import pressure
+
+                        ps = pressure.pressure_state(state)
+                        since = ps.get("last_stop_at") or state.get("last_session_start") or 0
+                        pressure.stage_milestone(state, step["step"], "task", since=since)
+                        ps["stops_since_checkpoint"] = 0
+                        break
             facts["plan_closed_at"] = plan_completions(data["plan"], facts.get("plan_closed_at", {}), now)
             facts.update(plan=data["plan"], plan_at=now, plan_id=call)
         if outcome == "success" and data["tool_name"] not in ("Bash", "apply_patch"):

@@ -132,6 +132,15 @@ def test_patch_checks_each_path_before_the_call(project):
     assert sorted(r["rule_id"] for r in _state()["compliance"]["matches"]) == ["r1", "r2"]
 
 
+def test_prompt_text_is_not_an_authorization_signal_for_a_codex_detector(project):
+    _seed(project)
+    hooks.handle({"session_id": "root", "turn_id": "turn", "cwd": str(project),
+                  "hook_event_name": "UserPromptSubmit", "prompt": "Approved, go ahead."})
+    reply = _tool(project, "Bash", {"command": "publish docs"}, pre=True)
+    assert "Review before publishing" in reply["additionalContext"]
+    assert "reads as approval" not in reply["additionalContext"]
+
+
 @pytest.mark.parametrize("name,args,reason", [
     ("apply_patch", PATCH, "Verify row counts"),
     ("Bash", {"command": "publish docs"}, "Review before publishing"),

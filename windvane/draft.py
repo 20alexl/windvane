@@ -365,14 +365,14 @@ def _previous(project_dir: str, work_project: str, session_id: str, transcript_p
 
         dirs = _record_dirs(project_dir, work_project)
         try:
-            own, _skipped = _hook("_own_session_checkpoint")(dirs, session_id, transcript_path)
+            own, skipped = _hook("_own_session_checkpoint")(dirs, session_id, transcript_path)
         except Exception:
-            own = None
+            own, skipped = None, []
         if own:
             return own, "previous checkpoint"
         now = time.time()
         for h in ck.read_history(dirs):  # newest first
-            if h.get("kind") != "manual":
+            if h.get("kind") != "manual" or (session_id.endswith("-codex") and h in skipped):
                 continue
             if now - ck._created_ts(h) <= MANUAL_MAX_AGE_SECS:
                 return h, "project checkpoint"
@@ -873,7 +873,7 @@ def draft(project_dir: str, session_id: str, transcript_path: str, state: dict) 
         return rec
 
 
-def ring_record(record: dict, session_id: str = "", trigger: str = "bank") -> dict:
+def ring_record(record: dict, session_id: str = "", trigger: str = "bank", *, turn_id: str = "") -> dict:
     """The draft in the ring's vocabulary. The hooks' banks (the PreCompact
     hook, the stop hook) are automatic entries: they contend for the ``latest``
     pointer only. A ``compact_now`` bank is deliberate (the model asked for
@@ -881,6 +881,9 @@ def ring_record(record: dict, session_id: str = "", trigger: str = "bank") -> di
     displaces a fresh ``latest``, and the compaction banner restores it as the
     session's own newest checkpoint."""
     md = record.get("metadata") or {}
+    metadata = {"draft": True, "draft_sources": dict(md.get("draft_sources") or {})}
+    if turn_id and session_id.endswith("-codex"):
+        metadata["codex_turn_id"] = turn_id
     return {
         "created": time.time(),
         "kind": "manual" if trigger == "compact_now" else "auto",
@@ -897,7 +900,7 @@ def ring_record(record: dict, session_id: str = "", trigger: str = "bank") -> di
         "context_needed": list(record.get("handoff_context_needed") or []),
         "decisions": list(record.get("key_decisions") or []),
         "summary": record.get("handoff_summary", ""),
-        "metadata": {"draft": True, "draft_sources": dict(md.get("draft_sources") or {})},
+        "metadata": metadata,
     }
 
 
@@ -958,13 +961,13 @@ def session_inputs(session_id: str = "") -> tuple:
     return sid, state, tp
 
 
-def bank(record: dict, session_id: str, trigger: str = "bank") -> dict:
+def bank(record: dict, session_id: str, trigger: str = "bank", *, turn_id: str = "") -> dict:
     """Write the draft to the ring as the PreCompact hook does; the ring
     entry written. Raises OSError when a ring took nothing, so the caller does
     not count it as banked."""
     from windvane import checkpoints as ck
 
-    entry = ring_record(record, session_id, trigger)
+    entry = ring_record(record, session_id, trigger, turn_id=turn_id)
     wp = entry["project_path"]
     # Where the repo stands, as a save records it: the restore then says how
     # far it moved, in the checkout the session works in.

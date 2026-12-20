@@ -79,19 +79,18 @@ def read_transcript(path: str, sid: str, project: str, state: dict, since: float
     result["incomplete"] = source.incomplete
     result["earliest"] = next((t for t in times if t), 0.0)
     facts = {} if source.rewound else state.get("codex") or {}
-    last_turn, last_at = "", 0.0
+    last_at = 0.0
     for event in conversation(rows):
         if event["kind"] == "user" and not result["first_prompt"]:
             result["first_prompt"] = event["text"]
         elif event["kind"] == "assistant":
             result["last_text"] = event["text"]
-            last_turn, last_at = event["turn"], times[event["pos"]]
+            last_at = times[event["pos"]]
         elif event["kind"] == "compact":
             result["compacted"] = True
     if facts.get("first_prompt") and (not result["first_prompt"] or source.incomplete):
         result["first_prompt"] = facts["first_prompt"]
-    if facts.get("last_reply") and (not result["last_text"] or (
-            facts.get("stop_turn") != last_turn and facts.get("last_reply_at", 0) >= last_at)):
+    if facts.get("last_reply") and (not result["last_text"] or facts.get("last_reply_at", 0) >= last_at):
         result["last_text"] = facts["last_reply"]
 
     files = {}

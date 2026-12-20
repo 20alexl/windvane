@@ -256,10 +256,12 @@ def _hook_prompt(project_dir: str) -> None:
         dirty = False
         warning = ""
         if is_codex() and prompt_text:
+            from windvane.codex.turns import new_message
+
             note_rollout_path(state, data)
             facts = state.setdefault("codex", {})
             turn = data.get("turn_id")
-            if turn and turn == facts.get("prompt_turn"):
+            if not new_message(facts, "prompt", turn, prompt_text):
                 return
             facts["prompt_turn"] = turn
             facts.setdefault("first_prompt", prompt_text[:600])

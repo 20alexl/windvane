@@ -53,7 +53,7 @@ def _precompact_handoff(project_dir: str, state: dict, handoff_project: str, tri
     _cd.refresh_deliberate(record, project_dir, c._session_id, transcript, state, turn_saved=turn_saved)
     if not ctx:
         ctx = _get_session_context_for_handoff(handoff_project)
-    entry = _cd.ring_record(record, c._session_id, trigger)
+    entry = _cd.ring_record(record, c._session_id, trigger, turn_id=data.get("turn_id", ""))
     entry["project_path"] = handoff_project
     entry["decisions"] = entry["decisions"] or list(ctx.get("decisions") or [])
     entry["mistakes"] = list(ctx.get("mistakes") or [])

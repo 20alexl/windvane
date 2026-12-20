@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import re
 from typing import BinaryIO, Callable, Iterable
 
 from windvane.codex.session import session_key
@@ -24,6 +25,9 @@ class Rollout:
     offset: int = 0
     identity: tuple[int, int] | None = None
     rewound: bool = False
+    after_rewind: int = 0  # Earlier retained turns no longer measure current pressure.
+    removed_turns: set[str] = field(default_factory=set)
+    removed_tasks: set[str] = field(default_factory=set)
     # Skipping an old prefix is harmless for pressure. A gap at the end could
     # hide a model switch or compaction, even with a valid measurement before it.
     tail_intact: bool = True
@@ -76,9 +80,41 @@ def _tail(stream: BinaryIO, size: int, limit: int, result: Rollout) -> list[byte
     return lines
 
 
-def _rewind(result: Rollout, starts: list[int], count: int | None) -> None:
+def _save_receipts(rows: Iterable[dict], thread: str) -> Iterable[str]:
+    """Match a legacy task ID only in an actual windvane save result."""
+    for row in rows:
+        payload = row["payload"]
+        if (row["type"] != "event_msg" or payload.get("type") != "item_completed"
+                or payload.get("thread_id", thread) != thread):
+            continue
+        item = payload.get("item")
+        if (not isinstance(item, dict) or item.get("type") != "McpToolCall" or item.get("status") != "completed"
+                or item.get("server") != "windvane" or item.get("tool") != "checkpoint"):
+            continue
+        args, result = item.get("arguments"), item.get("result")
+        if (not isinstance(args, dict) or args.get("operation", "save") != "save"
+                or not isinstance(result, dict) or result.get("isError") or result.get("is_error")):
+            continue
+        content = result.get("content")
+        if not isinstance(content, list):
+            continue
+        ids = {tid for block in content if isinstance(block, dict) and block.get("type") == "text"
+               for tid in re.findall(r"\btask_id: (task_[0-9]+)\b", str(block.get("text") or ""))}
+        if len(ids) == 1:
+            yield ids.pop()
+
+
+def _rewind(result: Rollout, starts: list[int], count: int | None, *, projected: bool) -> None:
     result.rewound = True
     if type(count) is int and 0 < count <= len(starts):
+        if not projected:
+            # Only a counted, in-bounds rollback supplies positive evidence.
+            for pos in starts[-count:]:
+                opening = result.rows[pos]["payload"]
+                turn = opening.get("turn_id")
+                if isinstance(turn, str) and turn and opening.get("thread_id", result.meta["id"]) == result.meta["id"]:
+                    result.removed_turns.add(turn)
+            result.removed_tasks.update(_save_receipts(result.rows[starts[-count]:], result.meta["id"]))
         del result.rows[starts[-count]:]
         del starts[-count:]
     else:
@@ -131,7 +167,9 @@ def _records(lines: Iterable[bytes], result: Rollout, project_turn=None) -> None
         event = payload.get("type") if kind == "event_msg" else kind
         if event in _ROLLBACK or event in _REVERT:
             finish_turn()
-            _rewind(result, starts, payload.get("num_turns") if event in _ROLLBACK else None)
+            _rewind(result, starts, payload.get("num_turns") if event in _ROLLBACK else None,
+                    projected=project_turn is not None)
+            result.after_rewind = len(result.rows)
             turn = None
             continue
         if kind not in _KINDS:
@@ -142,12 +180,16 @@ def _records(lines: Iterable[bytes], result: Rollout, project_turn=None) -> None
             finish_turn()
             starts.append(len(result.rows))
             turn = payload.get("turn_id")
+            if isinstance(turn, str):
+                result.removed_turns.discard(turn)
         if kind == "compacted":
             # The replacement can contain replays of earlier work and injected text.
             message = payload.get("message")
             row["payload"] = {"message": message} if isinstance(message, str) else {}
         active.rows.append(row)
     finish_turn()
+    if result.removed_tasks:
+        result.removed_tasks.difference_update(_save_receipts(result.rows, result.meta["id"]))
 
 
 def read_rollout(path: str, session_id: str, project_dir: str, *, limit: int = TAIL_BYTES,
