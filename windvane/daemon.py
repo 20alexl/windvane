@@ -161,6 +161,7 @@ _HOOK_EVENTS = {
     "prompt_json",
     "codex_prompt_json",
     "codex_post_tool_json",
+    "codex_post_model_json",
     "codex_pre_tool_json",
     "pre_read_json",
     "tool_failure_json",
@@ -196,6 +197,10 @@ SESSION_ENV = (
     "WINDVANE_STRIKE_CAP",
     "WINDVANE_GOAL_TURN_CAP",
     "WINDVANE_LIVE_MINE",
+    "WINDVANE_EARLY_COMPACTION",
+    "WINDVANE_HEADSUP_PERCENT",
+    "WINDVANE_LAST_CALL_PERCENT",
+    "WINDVANE_OUTPUT_RESERVE",
 )
 PER_CALL_ENV = frozenset({"CLAUDE_PROJECT_DIR", "CLAUDE_CODE_SESSION_ID"})
 

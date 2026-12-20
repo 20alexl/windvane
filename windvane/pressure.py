@@ -836,25 +836,22 @@ def note_restored(state: dict, entry: Optional[dict]) -> None:
 
 
 def _codex_assessment(state: dict, session_id: str, project_dir: str) -> dict:
-    """Use the reported model window as a scale. Codex's actual trigger is unknown."""
-    from windvane.codex.usage import read_usage
+    """Mark against the native limit and show fill against the reported window."""
+    from windvane.codex.limits import effective_limit
+    from windvane.codex.usage import pressure_band, read_usage
 
     run = state.get("run") or {}
     ps = state.get("pressure") or {}
     since = max(ps.get("codex_usage_since", 0), ps.get("compacted_at", 0))
     reading = read_usage(run.get("codex_transcript_path", ""), session_id, project_dir,
-                         ps.get("codex_model", ""), since=since)
+                         ps.get("codex_model", ""), since=since, sample=ps.get("codex_sample"))
     if not reading:
         return {"source": "codex", "band": "nodata"}
     used, window = reading.used, reading.window
-    marks = thresholds(window, window, project_dir, codex=True)
-    band = "clear"
-    if used >= marks["checkpoint_at"]:
-        band = "checkpoint"
-    elif used >= marks["headsup_at"]:
-        band = "headsup"
+    limit = effective_limit(window, reading.cwd or project_dir)
+    band = pressure_band(used, window, project_dir, limit=limit)
     return {"source": "codex", "band": band, "used": used, "window": window,
-            "fill_pct": _pct(used, window), "ts": reading.ts}
+            "fill_pct": _pct(used, window), "limit": limit, "ts": reading.ts}
 
 
 def _codex_text(a: dict, *, saved: bool = False) -> str:
@@ -867,7 +864,8 @@ def _codex_text(a: dict, *, saved: bool = False) -> str:
         return fill
     if a["band"] == "checkpoint":
         return f"<windvane-context>CHECKPOINT NOW. {fill} Save a checkpoint before continuing.</windvane-context>"
-    return f"<windvane-context>{fill} Save a checkpoint at the next step boundary.</windvane-context>"
+    label = "Early mark" if a["band"] == "early" else "Heads-up"
+    return f"<windvane-context>{label}. {fill} Save a checkpoint at the next step boundary.</windvane-context>"
 
 
 def current_assessment(state: dict, session_id: str, project_dir: str = "") -> dict:
@@ -1241,9 +1239,11 @@ def nudge(state: dict, session_id: str, project_dir: str = "") -> tuple[str, boo
     a = current_assessment(state, session_id, project_dir)
     if a.get("source") == "codex":
         band = a["band"]
-        if band not in ("headsup", "checkpoint") or ps[band + "_done"]:
+        if band not in ("early", "headsup", "checkpoint") or ps[band + "_done"]:
             return "", False
-        ps["headsup_done"] = True
+        ps["early_done"] = True
+        if band != "early":
+            ps["headsup_done"] = True
         if band == "checkpoint":
             ps["checkpoint_done"] = True
         # PostToolUse can be the first hook to see the measurement that led

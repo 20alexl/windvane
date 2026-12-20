@@ -1,9 +1,11 @@
 """Read the last Codex response and its window from a bounded rollout tail."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
+import re
 import time
 
+from windvane.codex.limits import effective_limit
 from windvane.codex.rollout import read_rollout
 
 _MAX_AGE = 300  # Don't advise on an idle session until it has another measurement.
@@ -14,6 +16,42 @@ class Usage:
     used: int
     window: int
     ts: float
+    cwd: str = ""
+
+
+def pressure_band(used: int, window: int, project: str = "", *, limit: int | None = None) -> str:
+    """Use the same marks for the notes and the optional terminal meter."""
+    from windvane import config, pressure
+
+    if limit is None:
+        limit = effective_limit(window, project)
+    marks = pressure.thresholds(window, limit, project, codex=True)
+    if used >= marks["checkpoint_at"]:
+        return "checkpoint"
+    if used >= marks["headsup_at"]:
+        return "headsup"
+    # Codex reports tokens without a reliable price for the turn.
+    raw = config.knob("early_compaction", project, include_plugin=False)
+    if isinstance(raw, str) and (match := re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*%", raw.strip())):
+        percent = float(match[1])
+        if 0 < percent < 100 and used * 100 >= limit * percent:
+            return "early"
+    return "clear"
+
+
+def sample_payload(data: dict) -> dict:
+    """Only retain counters and correlation fields. An empty sample invalidates the last one."""
+    counts = data.get("token_usage")
+    attempt = data.get("attempt_number")
+    ids = ("turn_id", "request_id", "response_id")
+    if (data.get("status") != "completed" or not isinstance(counts, dict)
+            or type(attempt) is not int or attempt < 1
+            or not all(isinstance(data.get(k), str) and 0 < len(data[k]) <= 256 for k in ids)):
+        return {}
+    usage = {k: counts.get(k) for k in ("input_tokens", "output_tokens", "total_tokens")}
+    if not all(type(n) is int and n >= 0 for n in usage.values()):
+        return {}
+    return {**{k: data[k] for k in ids}, "attempt": attempt, "usage": usage}
 
 
 def observe_model(state: dict, model: str, *, reset: bool = False) -> bool:
@@ -23,7 +61,8 @@ def observe_model(state: dict, model: str, *, reset: bool = False) -> bool:
     if not reset and ps.get("codex_model", "") == model:
         return False
     if reset or "codex_model" in ps:
-        ps.update(codex_usage_since=time.time(), headsup_done=False, checkpoint_done=False)
+        ps.pop("codex_sample", None)
+        ps.update(codex_usage_since=time.time(), early_done=False, headsup_done=False, checkpoint_done=False)
     ps["codex_model"] = model
     return True
 
@@ -36,12 +75,7 @@ def _timestamp(row: dict) -> float:
         return 0
 
 
-def _estimate(usage, info, ts: float, expected_window) -> Usage | None:
-    if not isinstance(usage, dict) or not isinstance(info, dict) or usage != info.get("last_token_usage"):
-        return None
-    window = info.get("model_context_window")
-    if expected_window is not None and window != expected_window:
-        return None
+def _measurement(usage: dict, window, ts: float) -> Usage | None:
     used = usage.get("total_tokens")
     incoming, outgoing = usage.get("input_tokens"), usage.get("output_tokens")
     if not all(type(n) is int and n >= 0 for n in (window, used, incoming, outgoing)):
@@ -53,7 +87,17 @@ def _estimate(usage, info, ts: float, expected_window) -> Usage | None:
     return None
 
 
-def read_usage(path: str, session_id: str, project: str, model: str, *, since: float = 0) -> Usage | None:
+def _estimate(usage, info, ts: float, expected_window) -> Usage | None:
+    if not isinstance(usage, dict) or not isinstance(info, dict) or usage != info.get("last_token_usage"):
+        return None
+    window = info.get("model_context_window")
+    if expected_window is not None and window != expected_window:
+        return None
+    return _measurement(usage, window, ts)
+
+
+def read_usage(path: str, session_id: str, project: str, model: str, *, since: float = 0,
+               sample: dict | None = None) -> Usage | None:
     """Pair a fresh per-response record with its own window. Never fall back
     to an earlier response across a reset, retry or incomplete measurement."""
     if not path or not model or not model.strip():
@@ -62,10 +106,12 @@ def read_usage(path: str, session_id: str, project: str, model: str, *, since: f
     if not rollout.valid or not rollout.tail_intact or rollout.rewound:
         return None
     now = time.time()
+    if sample is not None and not (sample and since < sample["at"] <= now and now - sample["at"] <= _MAX_AGE):
+        return None
     ts = 0
     # The bounded tail can begin mid-turn. Where available, the opening
     # records must agree with the hook and the paired response.
-    turn = window = None
+    turn = window = window_turn = None
     model_matches = True
     pending = result = None
     for row in rollout.rows:
@@ -74,10 +120,10 @@ def read_usage(path: str, session_id: str, project: str, model: str, *, since: f
         item = payload.get("item")
         compact = isinstance(item, dict) and item.get("type") == "ContextCompaction"
         if compact or kind in ("compacted", "stream_error", "turn_aborted", "error"):
-            pending = result = None
+            pending = result = window_turn = None
         elif kind in ("task_started", "turn_started"):
             pending = None
-            turn = payload.get("turn_id")
+            turn = window_turn = payload.get("turn_id")
             window = payload.get("model_context_window")
             if result and window != result.window:
                 result = None
@@ -86,17 +132,34 @@ def read_usage(path: str, session_id: str, project: str, model: str, *, since: f
             if kind == "turn_context":
                 turn = payload.get("turn_id")
                 pending = None
+                if window_turn and turn != window_turn:
+                    result = window_turn = None
             model_matches = isinstance(settings, dict) and settings.get("model") == model
             if not model_matches:
-                pending = result = None
+                pending = result = window_turn = None
+            elif sample and kind == "turn_context" and turn == window_turn == sample["turn_id"]:
+                # PostModelRequest can precede both usage rows. Only the same
+                # root turn's model and opening window make that count usable.
+                result = _measurement(sample["usage"], window, sample["at"])
         elif kind == "token_usage_record":
             pending = result = None
             ts = _timestamp(row)
+            if sample:
+                usage = payload.get("usage")
+                if (payload.get("response_id") != sample["response_id"]
+                        or payload.get("turn_id") != sample["turn_id"]
+                        or not isinstance(usage, dict)
+                        or any(usage.get(k) != v for k, v in sample["usage"].items())):
+                    continue
             if (model_matches and payload.get("model") == model and payload.get("thread_id") == rollout.meta["id"]
                     and (turn is None or payload.get("turn_id") == turn)
                     and since < ts <= now and now - ts <= _MAX_AGE):
                 pending = payload.get("usage")
+                if sample and window_turn == sample["turn_id"]:
+                    # The echo can land in a later write. The opening window
+                    # and matching response already identify this reading.
+                    result = _measurement(pending, window, sample["at"])
         elif kind == "token_count":
             result = _estimate(pending, payload.get("info"), ts, window)
             pending = None
-    return result
+    return replace(result, cwd=rollout.meta["cwd"]) if result else None

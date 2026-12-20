@@ -374,14 +374,26 @@ def _context_after_save(project_dir: str) -> str:
 
 
 def _compact_now(warm: Warm, args: dict, raw: dict) -> str:
-    """Bank the drafted checkpoint (trigger ``compact_now``) and answer its
-    one-line summary; the plugin compacts after."""
+    """Bank the draft. Claude Code handles compaction in its plugin."""
     from windvane import draft as _d
+    from windvane.checkpoints import session_host
 
     sid, state, transcript = _d.session_inputs()
     record = _d.draft(args["project_path"], sid, transcript, state)
     entry = _d.bank(record, sid, trigger="compact_now")
-    return _d.summary_line(entry)
+    text = _d.summary_line(entry)
+    if session_host(sid) == "codex":
+        text += "\nCodex compacts automatically at its limit as work continues."
+        try:
+            from windvane import pressure
+
+            reading = pressure.current_assessment(state, sid, args["project_path"])
+            if reading.get("source") == "codex" and reading.get("limit") is not None:
+                left = max(0, reading["limit"] - reading["used"])
+                text += f" That limit is about {left:,} {'token' if left == 1 else 'tokens'} away."
+        except Exception:
+            pass  # The checkpoint has landed even if the measurement failed.
+    return text
 
 
 # ---------------------------------------------------------------------------

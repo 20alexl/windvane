@@ -1,7 +1,9 @@
 """Protocol tests use synthetic messages and a fresh home for every session."""
 
+from datetime import datetime, timezone
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -90,6 +92,10 @@ def test_catalog_and_framing(monkeypatch):
         operations = schema["properties"].get("operation", {}).get("enum", [])
         assert operations == list(OPERATIONS[name])
         assert schema.get("required", []) == ([] if name in ("checkpoint", "compact_now") else ["operation"])
+        if name == "compact_now":
+            description = spec["description"]
+            assert "automatically at its limit" in description and "/compact" in description
+            assert "afterwards" not in description
     assert [r["error"]["code"] for r in replies[7:]] == [-32601, -32602, -32602]
 
 
@@ -147,4 +153,49 @@ def test_real_stdio_fallback_all_six_tools(project, monkeypatch):
     assert "café" in texts[1] and "Keep the cache" in texts[2]
     assert "task_id: task_" in texts[3] and "Check the cache" in texts[4]
     assert "Banked" in texts[5] and "/compact" in texts[5] and "scheduled" not in texts[5]
+    assert "Codex compacts automatically at its limit as work continues" in texts[5]
+    assert "immediately" in texts[5] and "tokens away" not in texts[5]
+    assert "/compact" not in texts[3]
     assert "Miner:" in texts[6] and "sample.py" in texts[7]
+
+
+@pytest.mark.parametrize("window, used, expected", [
+    (475_000, 362_500, "87,500 tokens"),
+    (570_000, 362_500, "87,500 tokens"),  # The configured limit still wins when the native cap is higher.
+    (475_000, 451_000, "0 tokens"),
+    (475_000, 449_999, "1 token"),
+])
+def test_compact_now_reports_distance_to_the_native_limit_from_its_own_rollout(project, window, used, expected):
+    from windvane.codex import hooks
+
+    home = Path(os.environ["CODEX_HOME"])
+    home.mkdir()
+    (home / "config.toml").write_bytes(b"model_auto_compact_token_limit = 450000\n")
+    rollout = project / "rollout.jsonl"
+    now = datetime.now(timezone.utc).isoformat()
+    usage = {"input_tokens": used - 100, "output_tokens": 100, "total_tokens": used}
+    records = [
+        {"type": "session_meta", "payload": {"id": "root", "cwd": str(project)}},
+        {"type": "token_usage_record", "payload": {"thread_id": "root", "turn_id": "turn",
+                                                   "model": "alpha", "usage": usage}},
+        {"type": "event_msg", "payload": {"type": "token_count", "info": {
+            "last_token_usage": usage, "model_context_window": window}}},
+    ]
+    rollout.write_bytes(b"".join(json.dumps(dict(row, timestamp=now)).encode() + b"\n" for row in records))
+    hooks.handle(dict(hook_event_name="SessionStart", source="startup", session_id="root",
+                      cwd=str(project), transcript_path=str(rollout), model="alpha"))
+    server = mcp.Server()
+    for packet in handshake():
+        server.handle(packet)
+    reply = server.handle(call("compact_now", {}))["result"]
+    assert not reply["isError"]
+    text = reply["content"][0]["text"]
+    assert text.startswith("Banked the drafted checkpoint")
+    assert f"about {expected} away" in text and "/compact" in text
+    assert "at the end of the turn" not in text and "scheduled" not in text
+    stale = "2020-01-01T00:00:00Z"
+    rollout.write_bytes(b"".join(json.dumps(dict(row, timestamp=stale)).encode() + b"\n" for row in records))
+    old = server.handle(call("compact_now", {}))["result"]
+    assert not old["isError"]
+    answer = old["content"][0]["text"]
+    assert "Codex compacts automatically" in answer and "/compact" in answer and "away" not in answer

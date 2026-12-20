@@ -23,6 +23,7 @@ _EVENTS = {
     "PostCompact": "codex_post_compact_json",
     "SubagentStart": "codex_subagent_start_json",
     "PostToolUse": "codex_post_tool_json",
+    "PostModelRequest": "codex_post_model_json",
     "PreToolUse": "codex_pre_tool_json",
 }
 _TOOL_EVENTS = {"PreToolUse", "PostToolUse"}
@@ -46,10 +47,14 @@ def _payload(event: str, data: dict) -> dict:
 
         return tool_payload(event, data)
     payload = {"session_id": session_key(data["session_id"])}
-    if event in ("UserPromptSubmit", "Stop", "PreCompact") and data.get("transcript_path"):
+    if event in ("UserPromptSubmit", "Stop", "PreCompact", "PostModelRequest") and data.get("transcript_path"):
         # Rollouts can appear after startup or change on a resumed branch.
         payload["codex_transcript_path"] = _field(data, "transcript_path")
-    if event == "SessionStart":
+    if event == "PostModelRequest":
+        from windvane.codex.usage import sample_payload
+
+        payload["sample"] = sample_payload(data)
+    elif event == "SessionStart":
         source = data["source"]
         if source not in ("startup", "resume", "compact", "clear", "fork"):
             raise ValueError("source")
@@ -111,6 +116,9 @@ def _context(event: str, output: str) -> str:
 def handle(data: dict) -> str:
     event = data["hook_event_name"]
     if event not in _EVENTS or (data.get("agent_id") and event not in _TOOL_EVENTS and event != "SubagentStart"):
+        return ""
+    if event == "PostModelRequest" and (data.get("kind") != "sampling"
+                                       or data.get("thread_id") != data.get("session_id")):
         return ""
     cwd = Path(_field(data, "cwd"))
     if not cwd.is_absolute() or not cwd.is_dir():

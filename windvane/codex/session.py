@@ -71,7 +71,7 @@ def request_for(name: str, arguments: dict, meta: dict) -> dict:
     if "task_id" in args and not re.fullmatch(r"task_[0-9]+", args["task_id"]):
         raise ValueError("Invalid checkpoint task ID.")
     env = {"CLAUDE_PROJECT_DIR": str(cwd), "CLAUDE_CODE_SESSION_ID": sid, "WINDVANE_DIR": str(store)}
-    if name == "mine":
+    if name in ("mine", "compact_now", "checkpoint"):
         home = os.environ.get("CODEX_HOME", "").strip()
         env["CODEX_HOME"] = str(Path(home).expanduser().resolve() if home else Path.home() / ".codex")
     return {

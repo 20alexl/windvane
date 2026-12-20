@@ -15,7 +15,8 @@ _LIMIT = {"type": "integer", "description": "Maximum number of results."}
 _FILE = _text("File to look up, relative to the project or absolute.")
 _DESCRIPTIONS = {
     "checkpoint": "Save, restore or list checkpoints. A bare call saves the recorder's draft. Supply fields to amend it.",
-    "compact_now": "Save the drafted checkpoint at a step boundary. The user runs /compact in Codex afterwards.",
+    "compact_now": ("Save the drafted checkpoint at a step boundary. Codex compacts automatically at its limit "
+                    "as work continues. The user can type /compact to compact immediately."),
     "memory": "Manage project discoveries, rules, detectors and tracked mistakes. Forget clears the project memory.",
     "log": "Record a mistake and how to avoid it, or a decision and its reasons.",
     "mine": "Search project sessions, replay file discussions, inspect errors, decisions and runs, or rebuild the index.",

@@ -163,6 +163,7 @@ def test_a_codex_prompt_runs_locally_when_an_older_daemon_refuses_it(tmp_path, m
         with monkeypatch.context() as patch:
             patch.setenv("WINDVANE_LIVE_MINE", "0")
             patch.setenv("WINDVANE_DEFAULT_RULES", "0")
+            patch.setenv("WINDVANE_EARLY_COMPACTION", "35%")
             patch.delenv("WINDVANE_RESULT_BUDGET", raising=False)
             answer = hooks.handle({"hook_event_name": "UserPromptSubmit", "session_id": "main",
                                    "cwd": str(project), "prompt": "Check the project"})
@@ -170,6 +171,7 @@ def test_a_codex_prompt_runs_locally_when_an_older_daemon_refuses_it(tmp_path, m
         t.join(5)
         srv.close()
     assert got[0]["hook_event"] == "codex_prompt_json"
+    assert got[0]["env"].get("WINDVANE_EARLY_COMPACTION") == "35%"
     block = json.loads(answer)["hookSpecificOutput"]
     assert block["hookEventName"] == "UserPromptSubmit"
     assert "windvane session auto-started" in block["additionalContext"]
@@ -305,7 +307,7 @@ def test_one_round_trip_prints_the_daemons_output(client, tmp_path: Path, monkey
     req = got[0]
     assert req["token"] == TOKEN  # the daemon refuses a request without its token
     assert req["hook_event"] == "prompt_json" and req["stdin"] == '{"prompt": "hi"}'
-    assert set(req["env"]) == set(client.SESSION_ENV)
+    assert set(req["env"]) == set(client.SESSION_ENV) - set(client.CODEX_MARKS)
     assert req["env"]["CLAUDE_PROJECT_DIR"] == "/proj" and req["env"]["WINDVANE_AUTONOMY"] == "1"
 
 

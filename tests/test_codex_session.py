@@ -26,10 +26,13 @@ def store(tmp_path, monkeypatch):
         yield root
 
 
-def test_mining_uses_the_callers_rollouts_even_if_another_host_started_the_daemon(store, tmp_path):
+@pytest.mark.parametrize("tool, arguments", [
+    ("mine", {"operation": "status"}), ("compact_now", {}), ("checkpoint", {"operation": "save"}),
+])
+def test_calls_use_the_callers_codex_home_even_if_another_host_started_the_daemon(store, tmp_path, tool, arguments):
     from windvane import daemon
 
-    request = request_for("mine", {"operation": "status"}, {"threadId": "main"})
+    request = request_for(tool, arguments, {"threadId": "main"})
     child = {"CODEX_HOME": str(tmp_path / "other-client")}
     daemon._set_session_env(child, request["env"])
     assert child["CODEX_HOME"] == str(tmp_path / "codex")
@@ -47,7 +50,7 @@ def test_identity_comes_only_from_the_call(store, tmp_path):
     meta = {"threadId": thread, "sessionId": "parent", "callId": "one"}
     request = request_for("checkpoint", {}, meta)
     assert request["env"] == {"CLAUDE_CODE_SESSION_ID": sid, "CLAUDE_PROJECT_DIR": str(project),
-                              "WINDVANE_DIR": str(store)}
+                              "WINDVANE_DIR": str(store), "CODEX_HOME": str(tmp_path / "codex")}
     assert request["arguments"] == {}
     sibling = tmp_path / "sibling"
     sibling.mkdir()

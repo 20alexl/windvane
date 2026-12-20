@@ -110,11 +110,12 @@ def test_skipping_a_long_prefix_preserves_a_complete_pair(tmp_path):
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     with monkeypatch.context() as patch:
+        patch.setenv("CODEX_HOME", str(tmp_path / "home"))
         patch.setenv("WINDVANE_DIR", str(tmp_path / "store"))
         patch.setenv("WINDVANE_NO_DAEMON", "1")
         patch.setenv("WINDVANE_LIVE_MINE", "0")
         patch.setenv("WINDVANE_DEFAULT_RULES", "0")
-        for key in ("OUTPUT_RESERVE", "HEADSUP_PERCENT", "LAST_CALL_PERCENT", "RESULT_BUDGET"):
+        for key in ("OUTPUT_RESERVE", "HEADSUP_PERCENT", "LAST_CALL_PERCENT", "EARLY_COMPACTION", "RESULT_BUDGET"):
             patch.delenv("WINDVANE_" + key, raising=False)
         patch.chdir(tmp_path)
         yield tmp_path
@@ -172,8 +173,154 @@ def saved_context(project):
         return tools._context_after_save(str(project))
 
 
+def test_early_mark_heads_up_and_last_call_each_arrive_once(store, monkeypatch):
+    monkeypatch.setenv("WINDVANE_EARLY_COMPACTION", "40.5%")
+    write_rollout(store, *sample(76_736))
+    hook(store, "SessionStart", source="startup")
+    assert "windvane-context" not in tool(store, "below")
+    for number, (used, label) in enumerate(((76_737, "Early mark"), (137_473, "Heads-up"),
+                                            (147_473, "CHECKPOINT NOW"))):
+        write_rollout(store, *sample(used))
+        assert label in tool(store, f"at-{number}")
+        assert "windvane-context" not in tool(store, f"after-{number}")
+    hook(store, "PostCompact", trigger="manual")
+    write_rollout(store, *sample(90_000))
+    assert "Early mark" in hook(store, "UserPromptSubmit", prompt="Continue", turn_id="next")
+
+
+def post_sample(project, used, **overrides):
+    data = dict(kind="sampling", status="completed", thread_id="main", turn_id="one",
+                request_id="generation", attempt_number=1, response_id="response",
+                token_usage=sample(used)[0]["payload"]["usage"])
+    return hook(project, "PostModelRequest", **{**data, **overrides})
+
+
+def test_completed_sample_uses_its_own_window_before_the_rollout_count_lands(store):
+    write_rollout(store, event("task_started", turn_id="one", model_context_window=200_000),
+                  row("turn_context", turn_id="one", model="alpha"))
+    hook(store, "SessionStart", source="startup")
+    assert not post_sample(store, 180_000)
+    assert "90%" in saved_context(store)
+    assert "CHECKPOINT NOW" in tool(store, "first")
+    assert "windvane-context" not in tool(store, "second")
+
+
+@pytest.mark.parametrize("boundary", [
+    [row("compacted")], [event("turn_aborted")], [event("stream_error")],
+    [event("item_completed", item={"type": "ContextCompaction"})],
+    [row("turn_context", turn_id="two", model="alpha")],
+    [row("turn_context", turn_id="one", model="beta")],
+    [event("token_count", info={"model_context_window": 200_000})],
+    sample(85_000), sample(180_000, window=250_000),
+])
+def test_sample_cannot_override_a_reset_or_conflicting_count(store, boundary):
+    start = [event("task_started", turn_id="one", model_context_window=200_000),
+             row("turn_context", turn_id="one", model="alpha")]
+    write_rollout(store, *start)
+    hook(store, "SessionStart", source="startup")
+    post_sample(store, 180_000)
+    assert "90%" in saved_context(store)
+    write_rollout(store, *start, *boundary)
+    assert not saved_context(store)
+
+
+def test_only_the_latest_completed_root_attempt_counts(store):
+    write_rollout(store, event("task_started", turn_id="one", model_context_window=200_000),
+                  row("turn_context", turn_id="one", model="alpha"))
+    hook(store, "SessionStart", source="startup")
+    for fields in ({"agent_id": "child"}, {"thread_id": "other"}, {"kind": "foreground_compaction"},
+                   {"status": "failed"}, {"status": "cancelled"}, {"token_usage": None},
+                   {"turn_id": "other"}, {"attempt_number": True}):
+        post_sample(store, 180_000, **fields)
+        assert not saved_context(store)
+    post_sample(store, 180_000, attempt_number=2, response_id="final")
+    assert "90%" in saved_context(store)
+    post_sample(store, 40_000, attempt_number=1)
+    assert "90%" in saved_context(store)
+    post_sample(store, 0, status="failed", request_id="next")
+    assert not saved_context(store)
+
+
+def test_new_model_sample_survives_its_own_switch_and_only_its_matching_echo(store):
+    start = [event("task_started", turn_id="one", model_context_window=200_000),
+             row("turn_context", turn_id="one", model="beta")]
+    write_rollout(store, *start)
+    hook(store, "SessionStart", source="startup")
+    post_sample(store, 180_000, model="beta")
+    assert "90%" in saved_context(store)
+    request, echo = sample(180_000, model="beta")
+    request["payload"]["response_id"] = "other"
+    write_rollout(store, *start, request, echo)
+    assert not saved_context(store)
+    request["payload"]["response_id"] = "response"
+    write_rollout(store, *start, request)
+    assert "90%" in saved_context(store)
+    write_rollout(store, *start, request, echo)
+    assert "90%" in saved_context(store)
+    hook(store, "PostCompact", trigger="auto", model="beta")
+    assert not saved_context(store)
+
+
+@pytest.mark.parametrize("window, head, last", [(95_000, 43_250, 48_000), (258_400, 179_880, 192_800)])
+def test_default_marks_allow_for_the_native_limit(store, window, head, last):
+    from windvane.codex.usage import pressure_band
+
+    assert [pressure_band(n, window, str(store)) for n in (head - 1, head, last - 1, last)] == [
+        "clear", "headsup", "headsup", "checkpoint",
+    ]
+
+
+def test_configured_limit_sets_marks_but_fill_uses_the_whole_window(store, monkeypatch):
+    from windvane import pressure
+
+    home = store / "home"
+    home.mkdir()
+    config = home / "config.toml"
+    original = b"model_context_window = 500_000\nmodel_auto_compact_token_limit = 450_000\n"
+    config.write_bytes(original)
+    monkeypatch.setenv("WINDVANE_EARLY_COMPACTION", "40%")
+    path = write_rollout(store)
+    state = {"run": {"codex_transcript_path": path}, "pressure": {"codex_model": "alpha"}}
+    for count, mark in ((179_999, "clear"), (180_000, "early"), (374_249, "early"),
+                        (374_250, "headsup"), (397_999, "headsup"), (398_000, "checkpoint")):
+        write_rollout(store, *sample(count, window=475_000))
+        a = pressure.current_assessment(state, session_key("main"), str(store))
+        assert a["band"] == mark and a.get("limit") == 450_000
+    assert a["fill_pct"] == "84%"
+    assert config.read_bytes() == original
+
+
+def test_only_trusted_project_layers_can_override_the_limit_for_a_thread(store):
+    pytest.importorskip("tomllib")
+    from windvane import pressure
+
+    home, child = store / "home", store / "src"
+    home.mkdir()
+    (store / ".git").mkdir()
+    (store / ".git/HEAD").write_bytes(b"ref: refs/heads/main\n")
+    for directory, value in ((store, 120_000), (child, 110_000)):
+        (directory / ".codex").mkdir(parents=True)
+        (directory / ".codex/config.toml").write_bytes(f"model_auto_compact_token_limit={value}\n".encode())
+    path = write_rollout(child, *sample(85_000))
+    state = {"run": {"codex_transcript_path": path}, "pressure": {"codex_model": "alpha"}}
+
+    def limit(*decisions):
+        base = "model_auto_compact_token_limit=160000\n"
+        for directory, trust in decisions:
+            base += f'[projects.{json.dumps(str(directory))}]\ntrust_level="{trust}"\n'
+        (home / "config.toml").write_bytes(base.encode())
+        return pressure.current_assessment(state, session_key("main"), str(store))["limit"]
+
+    assert limit() == 160_000
+    assert limit((store, "trusted")) == 110_000
+    assert limit((store, "trusted"), (child, "untrusted")) == 120_000
+    assert limit((store, "untrusted")) == 160_000
+    (child / ".codex/config.toml").write_bytes(b"model_auto_compact_token_limit = 500000\n")
+    assert limit((child, "trusted")) == 189_473
+
+
 def test_prompt_and_tools_share_one_warning_per_band_and_skip_children(store):
-    write_rollout(store, *sample(155_000))
+    write_rollout(store, *sample(145_000))
     hook(store, "SessionStart", source="startup")
     first = hook(store, "UserPromptSubmit", prompt="Continue", turn_id="turn")
     assert "Estimated Codex" in first and "CHECKPOINT NOW" not in first

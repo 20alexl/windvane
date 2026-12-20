@@ -37,6 +37,7 @@ DAEMON_EVENTS = {
     "prompt_json",
     "codex_prompt_json",
     "codex_post_tool_json",
+    "codex_post_model_json",
     "codex_pre_tool_json",
     "pre_read_json",
     "tool_failure_json",
@@ -64,6 +65,8 @@ MAX_LINE_BYTES = 16 * 1024 * 1024
 
 # daemon.SESSION_ENV, copied: this file imports nothing of the package's
 # (python -S). A test keeps the two in step.
+CODEX_MARKS = ("WINDVANE_EARLY_COMPACTION", "WINDVANE_HEADSUP_PERCENT",
+               "WINDVANE_LAST_CALL_PERCENT", "WINDVANE_OUTPUT_RESERVE")
 SESSION_ENV = (
     "CLAUDE_PROJECT_DIR",
     "CLAUDE_CODE_SESSION_ID",
@@ -75,6 +78,7 @@ SESSION_ENV = (
     "WINDVANE_STRIKE_CAP",
     "WINDVANE_GOAL_TURN_CAP",
     "WINDVANE_LIVE_MINE",
+    *CODEX_MARKS,
 )
 
 # The plugin root: the directory that holds the windvane package.
@@ -138,7 +142,8 @@ def _try_daemon(hook_type: str, payload: str) -> bool:
             "stdin": payload,
             # This process's own session environment, which the daemon
             # applies for the call (daemon.SESSION_ENV).
-            "env": {k: os.environ.get(k, "") for k in SESSION_ENV},
+            "env": {k: os.environ.get(k, "") for k in SESSION_ENV
+                    if k not in CODEX_MARKS or hook_type.startswith("codex_")},
         }
         line = (json.dumps(request) + "\n").encode("utf-8")
         if len(line) > MAX_LINE_BYTES:

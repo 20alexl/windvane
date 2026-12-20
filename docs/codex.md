@@ -55,13 +55,14 @@ The block starts the server with `python -m windvane.codex.mcp` on Windows or `p
 
 ## What runs
 
-The plugin explicitly selects `./codex/hooks.json`. The manual block registers the same nine events. Keep just one windvane command per event. Other hook providers can run alongside it.
+The plugin explicitly selects `./codex/hooks.json`. The manual block registers the same ten events. Keep just one windvane command per event. Other hook providers can run alongside it.
 
 | Event | What windvane does |
 |---|---|
 | `SessionStart` | Binds the project and shows rules and an available checkpoint. |
 | `UserPromptSubmit` | Records the prompt and supplies relevant reminders. |
 | `PreToolUse` | Checks rules and edit targets. A matching rule can deny an unattended call. |
+| `PostModelRequest` | Records the latest completed main-thread sample for context reminders. |
 | `PostToolUse` | Records supported tool outcomes, including shell commands, patches and MCP calls. |
 | `Stop` | Records the last reply and keeps the project for the next turn. |
 | `SessionEnd` | Ends the session binding. |
@@ -71,13 +72,51 @@ The plugin explicitly selects `./codex/hooks.json`. The manual block registers t
 
 If you keep project instructions in `AGENTS.md`, you can add a sentence such as “At a step boundary, save a windvane checkpoint with the next step.” This is optional. Setup does not replace project instructions.
 
+## Context reminders
+
+Windvane compares tokens from the latest completed response with the window reported for that model and turn. A cached input token counts once. The session's cumulative billable total never sets a mark. If the counts conflict, the window is missing or the response is over five minutes old, windvane waits for another measurement.
+
+Reminders reach the model after a tool call or at the next prompt. Each mark fires once per cycle. A jump straight to the last call skips earlier reminders. A checkpoint saved for that reading already answers it.
+
+- Set `early_compaction` to a percentage such as `"40%"` in windvane's project or user configuration, or set `WINDVANE_EARLY_COMPACTION=40%` before launching Codex. Leave it unset to skip the early mark. The dollar setting needs a per-turn cost that Codex does not supply here.
+- The early percentage, heads-up and last call use the estimated native compaction limit as their reference point. The meter still shows tokens used divided by the whole reported window. Windvane respects `headsup_percent`, `last_call_percent` and `output_reserve`. For example, with a 475,000-token window and a 450,000-token limit, the default heads-up is at 374,250 and the last call at 398,000. An optional 40% early mark falls at 180,000.
+
+Windvane reads `model_auto_compact_token_limit` from `$CODEX_HOME/config.toml` (normally `~/.codex/config.toml`) and trusted project layers. It never changes those settings. Python 3.10 can read a simple top-level integer before any tables. Use Python 3.11 or newer for full TOML and project trust settings.
+
+For the usual total-token policy, Codex caps this setting at 90% of the raw window. Windvane estimates that cap from the reported window, assuming the usual 95% usable fraction. Without a configured limit it uses the estimated cap. Model-specific metadata, a different accounting policy, managed settings, CLI profiles and launch overrides can change the actual trigger. One fixed limit can cause early compaction on larger models.
+
+## Optional terminal meter
+
+The six windvane tools work without the meter. To use it in the Codex terminal, add this separate provider to your user configuration. Replace the example directory with the absolute path to the checkout that contains the `windvane` Python package. Use `python3` on Unix. If you already have a `[tui]` section, add only the provider setting there.
+
+```toml
+[mcp_servers.windvane-status]
+command = "python"
+args = ["-m", "windvane.codex.statusline"]
+cwd = "/absolute/path/to/checkout"
+env_vars = ["WINDVANE_DIR", "WINDVANE_EARLY_COMPACTION", "WINDVANE_HEADSUP_PERCENT", "WINDVANE_LAST_CALL_PERCENT", "WINDVANE_OUTPUT_RESERVE"]
+
+[tui]
+status_line_provider = { server = "windvane-status", tool = "meter" }
+```
+
+Restart the terminal and check `/statusline`. The meter displays the host's latest snapshot. For example, 40,000 of 95,000 tokens displays as 42.1%. The built-in percentage can differ because it discounts a baseline. Immediately after compaction the snapshot can be an estimate. A missing or invalid reading shows `context unknown`. The desktop app can receive the same context reminders. This footer is for the terminal.
+
+To remove the meter, restore your previous provider selection or remove the setting, remove the `windvane-status` server section and restart the terminal.
+
+## Read-only server check
+
+From the checkout, run `python -m windvane.codex.ownership THREAD_ID` with the thread ID from `/status`. By default it checks the existing local Codex proxy. Use `--sock PATH` to choose a specific local control socket. It never resumes a thread or sends a prompt.
+
+`active` and `idle` describe a loaded thread at the instant of the check. `notLoaded` means this server does not list it. A desktop chat can be open on a separate private server. `unknown` means the check could not establish a state. No result reserves a turn or makes it safe to interrupt one.
+
 ## Sharing and limits
 
 Use absolute paths for `CODEX_HOME` and `WINDVANE_DIR` if you set them. The hooks run from the working project and the MCP server starts in the installed plugin directory.
 
 - **Store.** Both apps use `~/.windvane` by default. They share project memory, rules, mistakes, indexed history and checkpoints. Each thread has separate recording state. To isolate Codex, set `$env:WINDVANE_DIR = Join-Path $HOME '.windvane-codex'` in PowerShell or `export WINDVANE_DIR="$HOME/.windvane-codex"` in Bash before launching Codex. Start the app from that environment so its hooks and server see the same setting. A separate store starts with its own history. To return to the default, unset the variable in the launching environment and restart.
 - **Checkpoints.** Both apps use the same **20 slots** in each project history and in the global history. Each new entry can displace an older one from either app. A fresh Codex chat shows the latest applicable project checkpoint as a labelled handoff. After compaction the session prefers its own save or draft. If neither is available, another session's entry is identified as such. To pick a handoff, ask for `checkpoint` with operation `list` and restore by task ID or a positive list index. Index zero prefers the current session.
-- **Compaction.** `compact_now` saves the drafted checkpoint and asks you to type `/compact`. It cannot schedule a Codex compaction. The fill estimate uses a matching recent response and model window. Windvane omits advice on stale, incomplete or conflicting measurements. The actual automatic threshold is unknown. Claude Code's pane, status segment and automatic step-end compaction are specific to that client.
+- **Compaction.** `compact_now` saves the drafted checkpoint. On success it explains Codex's automatic compaction and, when a recent measurement is available, estimates the remaining tokens. Codex decides when to compact as work continues. For immediate compaction, type `/compact`. Windvane never schedules compaction or sends a continuation prompt in Codex.
 - **Recorder.** A shell result without a matching exit code is unknown. Missing or delayed rollout records can leave a draft incomplete. Review the checkpoint before relying on it.
 - **History.** Ask for `mine` with operation `reindex`, then `status` and `search` with a distinctive phrase. Codex contributes keyword matches to keyword and hybrid search. Semantic-only queries use the existing Claude vector index. Mining reads local rollouts under `$CODEX_HOME/sessions`, skips archived and review sessions and checks project ownership. Missing history and incomplete forks limit coverage.
 - **Privacy.** Windvane redacts recognized secrets before storing Codex search previews. Its patterns cannot recognize every secret. Original transcripts remain under Codex's control. Archiving does not erase old preview files or memories already saved to the windvane store.

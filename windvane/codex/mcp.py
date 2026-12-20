@@ -12,7 +12,7 @@ from windvane.privacy import redact
 
 _PROTOCOL = "2025-11-25"
 _DEFAULT_BUDGET = 60_000  # hooks/door.ts
-_COMPACT = "To compact the conversation, type /compact in Codex."
+_COMPACT = "To compact immediately, type /compact in Codex."
 
 
 def _result(text: str, error: bool = False) -> dict:

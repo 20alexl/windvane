@@ -83,6 +83,7 @@ EVENTS = {
     "codex_pre_compact_json": ("compact", "_hook_pre_compact"),
     "codex_post_compact_json": ("compact", "_hook_post_compact"),
     "codex_post_tool_json": ("codex_tools", "post_tool"),
+    "codex_post_model_json": ("codex_tools", "post_model"),
     "codex_pre_tool_json": ("codex_tools", "pre_tool"),
 }
 

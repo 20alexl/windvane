@@ -65,6 +65,26 @@ def _rules(project: str, data: dict, *, before: bool) -> tuple[list, list]:
     return matched, denied
 
 
+def post_model(project_dir: str) -> None:
+    """Keep the latest root attempt until a context-bearing event can use it."""
+    data = c.read_payload()
+    if not data or "sample" not in data:
+        return
+    with atomic.locked(c.get_state_file()):
+        state = c.load_state()
+        sample = data["sample"]
+        previous = state.get("pressure", {}).get("codex_sample")
+        if (sample and previous and sample["request_id"] == previous["request_id"]
+                and sample["turn_id"] == previous["turn_id"] and sample["attempt"] <= previous["attempt"]):
+            return
+        c.note_rollout_path(state, data)
+        if sample:
+            # Record receipt after note_rollout_path fences off the old model.
+            sample["at"] = time.time()
+        state["pressure"]["codex_sample"] = sample
+        c.save_state(state)
+
+
 def pre_tool(project_dir: str) -> None:
     from windvane import compliance, shown
     from windvane.events import pre_tool as checks
