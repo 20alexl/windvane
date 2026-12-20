@@ -1004,3 +1004,65 @@ def _stop_started(proc) -> None:
     _gone, alive = psutil.wait_procs(family, timeout=30)
     assert not alive, [p.pid for p in alive]
     proc.wait(30)
+
+
+def test_codex_and_claude_share_one_warm_store_but_separate_sessions(ss, listener, tmp_path, monkeypatch):
+    from windvane import checkpoints
+    from windvane.codex import transport
+    from windvane.codex.session import request_for, session_key
+    from windvane.events import common
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_bytes(b"[project]\n")
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(ss, "_WARM", None)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "starter")
+    ss.PORT_FILE.write_bytes(str(listener).encode())
+    monkeypatch.setattr(transport, "_process", lambda _: pytest.fail("unexpected fallback"))
+
+    def codex(thread, name, **args):
+        request = request_for(name, args, {"threadId": thread, "sessionId": "parent"})
+        reply = transport.dispatch(request)
+        assert not reply["isError"], reply
+        return reply["text"]
+
+    def claude(name, **args):
+        env = {"CLAUDE_CODE_SESSION_ID": "root", "CLAUDE_PROJECT_DIR": str(project)}
+        status, _, _, reply = _post(listener, {"tool": name, "arguments": args, "env": env}, path="/tool")
+        assert status == 200 and not reply["isError"], reply
+        return reply["text"]
+
+    assert _post(listener, {"codex_tool": "checkpoint", "env": {}}, path="/tool")[0] == 400
+    claude("memory", operation="remember", content="Keep the shared cache on disk.")
+    warm = ss._WARM
+    assert "shared cache" in codex("root", "memory", operation="recall")
+    codex("root", "memory", operation="add_rule", content="Run the focused checks.", reason="Catch regressions.")
+    assert "focused checks" in claude("memory", operation="list_rules")
+    claude("checkpoint", task_description="Claude task")
+    store = ss.PORT_FILE.parent
+    ring = checkpoints.project_ring_dir(str(project))
+    directories = [ring, store / "checkpoints"]
+    originals = {d: (d / checkpoints.LATEST_FILENAME).read_bytes() for d in directories}
+    assert "No checkpoint" in codex("root", "checkpoint", operation="restore")
+    saved = codex("root", "checkpoint", task_description="First task")
+    tid = re.search(r"task_\d+", saved).group()
+    codex("child", "checkpoint", task_description="Second task")
+    assert "First task" in codex("root", "checkpoint", operation="restore")
+    assert "Second task" in codex("child", "checkpoint", operation="restore")
+    assert "First task" in codex("root", "checkpoint", operation="restore", task_id=tid)
+    assert "First task" in codex("root", "compact_now")
+    assert "Claude task" in claude("checkpoint", operation="restore")
+    assert "First task" not in claude("checkpoint", operation="list")
+    assert "Claude task" not in codex("root", "checkpoint", operation="list")
+    for directory in directories:
+        assert (directory / checkpoints.LATEST_FILENAME).read_bytes() == originals[directory]
+        pointer = json.loads((directory / "codex" / checkpoints.LATEST_FILENAME).read_bytes())
+        assert pointer["session_id"] == session_key("root")
+    assert (store / "sessions" / "root.json").exists()
+    for thread in ("root", "child"):
+        assert (store / "sessions" / f"{session_key(thread)}.json").exists()
+    assert not (store / "hook_state.json").exists()
+    assert ss._WARM is warm and warm is not None
+    assert os.environ["CLAUDE_CODE_SESSION_ID"] == "starter"
+    assert common._session_id == ""

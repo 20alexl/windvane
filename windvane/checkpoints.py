@@ -115,6 +115,21 @@ def session_id() -> str:
     return os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
 
 
+def _ring_root(directory: Path) -> Path:
+    """Resolve per call. A warm guard serves both hosts from the same store."""
+    try:
+        sid = _hook_attr("_session_id")
+    except AttributeError:
+        sid = ""
+    if str(sid or "").endswith("-codex"):
+        return directory / "codex"
+    return directory
+
+
+def task_file_path(directory: Path, task_id: str) -> Path:
+    return _ring_root(directory) / f"{task_id}.json"
+
+
 def _headline(task: str, step: str, limit: int = 120) -> str:
     """The saved task and step, one line each clipped, for the save's reply."""
 
@@ -371,10 +386,11 @@ def write_handoff(
     for d in target_dirs:
         if d is None:
             continue
+        root = _ring_root(d)
         try:
-            with atomic.locked(d / HISTORY_FILENAME, wait=wait, must_land=must_land):
-                history = _load_history(d, for_write=True)
-                latest = atomic.read_json(d / LATEST_FILENAME)
+            with atomic.locked(root / HISTORY_FILENAME, wait=wait, must_land=must_land):
+                history = _load_history(root, for_write=True)
+                latest = atomic.read_json(root / LATEST_FILENAME)
                 history_changed = False
                 # Seed the history from a single-slot record written before the ring
                 # existed, so nothing that was there is silently dropped.
@@ -389,10 +405,10 @@ def write_handoff(
                     history = history[-history_limit:]
                     history_changed = True
                 if history_changed:
-                    _atomic_write(d / HISTORY_FILENAME, {"handoffs": history})
+                    _atomic_write(root / HISTORY_FILENAME, {"handoffs": history})
                     report["appended"].append(str(d))
                 if _should_promote(handoff, latest, stale_hours=stale_hours):
-                    _atomic_write(d / LATEST_FILENAME, handoff)
+                    _atomic_write(root / LATEST_FILENAME, handoff)
                     report["promoted"].append(str(d))
         except OSError:
             report["unread"].append(str(d))
@@ -417,22 +433,23 @@ def replace_handoff(entry: dict, target_dirs: Sequence[Optional[Path]]) -> dict:
     for d in target_dirs:
         if d is None:
             continue
+        root = _ring_root(d)
         try:
-            with atomic.locked(d / HISTORY_FILENAME):
-                history = _load_history(d, for_write=True)
-                ptr = atomic.read_json(d / LATEST_FILENAME)
+            with atomic.locked(root / HISTORY_FILENAME):
+                history = _load_history(root, for_write=True)
+                ptr = atomic.read_json(root / LATEST_FILENAME)
                 at = [i for i, h in enumerate(history) if str((h or {}).get("task_id") or "") == tid]
                 if at:
                     history[at[-1]] = entry
-                    _atomic_write(d / HISTORY_FILENAME, {"handoffs": history})
+                    _atomic_write(root / HISTORY_FILENAME, {"handoffs": history})
                     report["replaced"].append(str(d))
                 if ptr and str(ptr.get("task_id") or "") == tid:
-                    _atomic_write(d / LATEST_FILENAME, entry)
+                    _atomic_write(root / LATEST_FILENAME, entry)
                     report["promoted"].append(str(d))
         except OSError:
             report["unread"].append(str(d))
     try:
-        task_file = global_ring_dir() / f"{tid}.json"
+        task_file = task_file_path(global_ring_dir(), tid)
         with atomic.locked(task_file):
             data = _read_json(task_file)
             if data:
@@ -462,6 +479,9 @@ def prune_task_files(storage: Path, keep_days: int = TASK_FILE_KEEP_DAYS) -> lis
         (storage / "projects").glob("*/" + LATEST_FILENAME)
     )
     ring_files += [ck / HISTORY_FILENAME, ck / LATEST_FILENAME]
+    for name in (HISTORY_FILENAME, LATEST_FILENAME):
+        ring_files.extend((storage / "projects").glob("*/codex/" + name))
+        ring_files.append(ck / "codex" / name)
     for rf in ring_files:
         data = _read_json(rf)
         if isinstance(data, dict) and "handoffs" in data:
@@ -473,7 +493,7 @@ def prune_task_files(storage: Path, keep_days: int = TASK_FILE_KEEP_DAYS) -> lis
                 referenced.add(str(h["task_id"]))
     cutoff = time.time() - keep_days * 86400
     removed = []
-    for f in sorted(ck.glob("task_*.json")):
+    for f in sorted([*ck.glob("task_*.json"), *(ck / "codex").glob("task_*.json")]):
         try:
             if f.stem in referenced or f.stat().st_mtime >= cutoff:
                 continue
@@ -494,8 +514,9 @@ def read_history(candidate: Sequence[Optional[Path]], *, limit: Optional[int] = 
     for d in candidate:
         if d is None:
             continue
-        entries = list(_load_history(d))
-        ptr = _read_json(d / LATEST_FILENAME)
+        root = _ring_root(d)
+        entries = list(_load_history(root))
+        ptr = _read_json(root / LATEST_FILENAME)
         if ptr:
             entries.append(ptr)
         for h in entries:
@@ -633,7 +654,7 @@ class ContextGuard:
             handoff_warnings=list(handoff_warnings or []),
         )
         self._current_checkpoint = checkpoint
-        checkpoint_file = self.storage_dir / f"{task_id}.json"
+        checkpoint_file = task_file_path(self.storage_dir, task_id)
         checkpoint_data = {
             "task_id": checkpoint.task_id,
             "task_description": checkpoint.task_description,
@@ -805,13 +826,13 @@ class ContextGuard:
         if data is None:
             checkpoint_file = None
             if task_id:
-                checkpoint_file = self.storage_dir / f"{task_id}.json"
+                checkpoint_file = task_file_path(self.storage_dir, task_id)
             elif project_path:
                 pdir = project_ring_dir(project_path)
-                if pdir is not None and (pdir / "latest_checkpoint.json").exists():
-                    checkpoint_file = pdir / "latest_checkpoint.json"
+                if pdir is not None and (_ring_root(pdir) / "latest_checkpoint.json").exists():
+                    checkpoint_file = _ring_root(pdir) / "latest_checkpoint.json"
             if not checkpoint_file:
-                checkpoint_file = self.storage_dir / "latest_checkpoint.json"
+                checkpoint_file = _ring_root(self.storage_dir) / "latest_checkpoint.json"
             if not checkpoint_file.exists():
                 return Response(
                     status="not_found",

@@ -429,6 +429,25 @@ def test_mine_names_an_absent_module(warm, proj):
             assert out["isError"] is True and module in out["text"], (op, out)
 
 
+def test_mine_reads_only_the_selected_store(warm, proj, monkeypatch):
+    from windvane.mining import search, session_index
+
+    reads = []
+
+    def record(project_path, *, windvane_storage_dir, **kwargs):
+        reads.append((project_path, windvane_storage_dir))
+        return []
+
+    with monkeypatch.context() as patch:
+        for name in ("search_sessions", "find_decision", "find_file_discussions"):
+            patch.setattr(search, name, record)
+        patch.setattr(session_index, "resolve_project_index", record)
+        for operation in ("search", "decisions", "replay", "status"):
+            assert not call(warm, "mine", proj, operation=operation)["isError"]
+    assert len(reads) == 4
+    assert all(Path(p) == proj and Path(store) == warm.store.storage_dir for p, store in reads)
+
+
 def test_mine_reads_the_session_index_when_present(warm, proj):
     pytest.importorskip("windvane.mining.session_index")
     pytest.importorskip("windvane.mining.patterns")

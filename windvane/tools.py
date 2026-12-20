@@ -700,6 +700,7 @@ def _mine(warm: Warm, op: str, args: dict, raw: dict) -> str:
             method=args.get("method") or "hybrid",
             since=args.get("since") or "",
             until=args.get("until") or "",
+            windvane_storage_dir=storage,
         )
         if not results:
             return "No results found. The search index builds during background mining."
@@ -726,7 +727,7 @@ def _mine(warm: Warm, op: str, args: dict, raw: dict) -> str:
 
     if op == "decisions":
         search = _module("windvane.mining.search")
-        results = search.find_decision(project_path, query=args.get("query") or "")
+        results = search.find_decision(project_path, query=args.get("query") or "", windvane_storage_dir=storage)
         if not results:
             return "No matching decisions found."
         lines = [f"Found {len(results)} decision(s):"]
@@ -747,7 +748,10 @@ def _mine(warm: Warm, op: str, args: dict, raw: dict) -> str:
 
     if op == "replay":
         search = _module("windvane.mining.search")
-        results = search.find_file_discussions(project_path, file_path=args.get("file_path") or "", limit=_int(args.get("limit"), 10))
+        results = search.find_file_discussions(
+            project_path, file_path=args.get("file_path") or "", limit=_int(args.get("limit"), 10),
+            windvane_storage_dir=storage,
+        )
         if not results:
             return "No discussions found for this file."
         lines = [f"Found {len(results)} discussion(s):"]
@@ -762,7 +766,7 @@ def _mine(warm: Warm, op: str, args: dict, raw: dict) -> str:
 
     if op in ("struggles", "errors", "timeline", "status"):
         session_index = _module("windvane.mining.session_index")
-        index = session_index.resolve_project_index(project_path)
+        index = session_index.resolve_project_index(project_path, windvane_storage_dir=storage)
         if op == "status":
             background = _module("windvane.mining.background")
             status = background.get_mining_status()

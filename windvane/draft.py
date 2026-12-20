@@ -963,7 +963,7 @@ def bank(record: dict, session_id: str, trigger: str = "bank") -> dict:
         from windvane.privacy import clean
 
         task_id = entry.setdefault("task_id", ck.new_task_id())
-        atomic.write_json(ck.global_ring_dir() / f"{task_id}.json", clean(entry), indent=2)
+        atomic.write_json(ck.task_file_path(ck.global_ring_dir(), task_id), clean(entry), indent=2)
         raise OSError(
             f"The checkpoint did not reach its restore index, so compaction was not requested. task_id: {task_id}. "
             f"checkpoint(restore) with that task_id reads it; save again before compacting."
