@@ -229,8 +229,9 @@ def _hook_stop(project_dir: str) -> None:
                     [_project_hash_dir(handoff_project), _global_handoff_dir()],
                 )
 
-            # Also persist session files for next session context
-            mark_session_ended()
+            # A Codex Stop ends a turn. Its shared MCP server still needs
+            # this thread's project on the next turn, until SessionEnd.
+            mark_session_ended(keep_project=c.is_codex())
 
             # One more turn for the checkpoint bookkeeping (windvane.pressure)
             # and the milestone read (windvane.milestones): the final message

@@ -84,6 +84,28 @@ def test_plugin_commands_run_from_project_with_spaces(project):
     assert _state()["run"]["end_reason"] == "other"
 
 
+@pytest.mark.parametrize("key", ["command", "commandWindows"])
+@pytest.mark.parametrize("failure", ["missing_root", "broken_import"])
+def test_plugin_commands_are_silent_if_the_adapter_cannot_load(project, key, failure):
+    env = os.environ.copy()
+    if failure == "missing_root":
+        env.pop("PLUGIN_ROOT")
+    else:
+        root = project.parent / "broken plugin"
+        package = root / "windvane"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_bytes(b"raise ImportError('broken installation')\n")
+        env["PLUGIN_ROOT"] = str(root)
+
+    config = json.loads((ROOT / "codex" / "hooks.json").read_bytes())["hooks"]
+    commands = {action[key] for groups in config.values() for group in groups for action in group["hooks"]}
+    for command in commands:
+        args = shlex.split(command)
+        proc = subprocess.run([sys.executable, *args[1:]], cwd=project, env=env,
+                              input=b"{}", capture_output=True, timeout=10)
+        assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
+
+
 def test_resume_stop_and_fresh_boundaries(project):
     start = _data(project, "SessionStart", source="startup")
     start["transcript_path"] = str(project / "rollout.jsonl")
@@ -115,6 +137,19 @@ def test_resume_stop_and_fresh_boundaries(project):
     assert not (Path(os.environ["WINDVANE_DIR"]) / "sessions" / "ambient.json").exists()
 
 
+def test_tool_project_survives_stop_until_session_end(project):
+    # A shared MCP process may be running from a different project.
+    assert Path.cwd() != project
+    _run(project, "SessionStart", source="startup")
+    _run(project, "UserPromptSubmit", turn_id="a", prompt="Review the release")
+    _run(project, "Stop", turn_id="a", last_assistant_message="Reviewed the notes.")
+    _run(project, "UserPromptSubmit", turn_id="b", prompt="Save the next step")
+    request = request_for("checkpoint", {"operation": "save"}, {"threadId": "main"})
+    assert Path(request["env"]["CLAUDE_PROJECT_DIR"]).resolve() == project.resolve()
+    _run(project, "SessionEnd", reason="other")
+    assert not _state()["active_project"]
+
+
 def test_compact_and_child_restore_rules_and_the_parents_own_save(project):
     ring = ck.register_project_ring(str(project))
     rule = "Check the migration before changing the schema."
@@ -138,12 +173,14 @@ def test_compact_and_child_restore_rules_and_the_parents_own_save(project):
     assert not (Path(os.environ["WINDVANE_DIR"]) / "sessions" / "child.json").exists()
 
 
-def test_no_checkpoint_or_other_sessions_save_after_empty_compaction(project):
+def test_missing_precompact_shows_a_labelled_project_fallback(project):
     with ck.session_scope("another"):
         ck.ContextGuard().save_checkpoint("Other session", "Run checks", [], [], [], project_path=str(project))
     banner = _context(_run(project, "SessionStart", source="compact"), "SessionStart")
-    assert "Other session" not in banner
-    assert not _run(project, "SubagentStart", agent_id="child")
+    child = _context(_run(project, "SubagentStart", agent_id="child"), "SubagentStart")
+    for text in (banner, child):
+        assert "Other session" in text and "saved in Claude Code" in text
+        assert "another session's" in text
 
 
 @pytest.mark.parametrize("bad", [b"{", b"null", b"[]", b"{}", b'{"hook_event_name":"SessionStart"}',
@@ -170,6 +207,32 @@ def test_invalid_identity_and_interrupted_dispatch_are_silent(project, monkeypat
             hooks.main()
     assert capsys.readouterr().out == ""
     assert os.environ["CLAUDE_CODE_SESSION_ID"] == "ambient"
+
+
+def test_codex_events_cannot_be_mistaken_for_claude_events_by_an_older_daemon(project, monkeypatch):
+    sent = []
+    dispatch = daemon_client.dispatch
+
+    def record(event, payload):
+        sent.append(event)
+        dispatch(event, payload)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(daemon_client, "dispatch", record)
+        _run(project, "SessionStart", source="startup")
+        _run(project, "UserPromptSubmit", prompt="Check the parser and report any errors")
+        _run(project, "SubagentStart", agent_id="child")
+        _run(project, "Stop", last_assistant_message="Finished checking the parser.")
+        _run(project, "PreCompact", trigger="auto")
+        assert _state()["compact_draft"]["trigger"] == "auto"
+        _run(project, "PostCompact", trigger="auto")
+        assert _state()["pressure"]["cycle"] == 1
+        _run(project, "SessionEnd")
+    assert sent == [
+        "codex_session_start_json", "codex_prompt_json", "codex_subagent_start_json",
+        "codex_stop_json", "codex_pre_compact_json", "codex_post_compact_json", "codex_session_end_json",
+    ]
+    assert daemon_client.DAEMON_EVENTS.intersection(sent) == {"codex_prompt_json"}
 
 
 def test_prompt_uses_client_and_lost_reply_is_not_replayed(project, monkeypatch):

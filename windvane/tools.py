@@ -340,7 +340,7 @@ def _checkpoint(warm: Warm, op: str, args: dict, raw: dict) -> str:
     if op == "restore":
         return guard.restore_checkpoint(
             args.get("task_id") or None, project_path=args["project_path"],
-            index=_int(args["index"], 0) if "index" in args else None,
+            index=_int(args.get("index"), 0),
         ).to_formatted_string()
     # list
     return guard.list_checkpoints(project_path=args["project_path"]).to_formatted_string()

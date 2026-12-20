@@ -62,7 +62,10 @@ const CHECKPOINT_FIELDS = {
   handoff_summary: { type: 'string', description: 'save: the note the next session reads first.' },
   handoff_warnings: { ...LIST, description: 'save: what the next session must not do.' },
   handoff_context_needed: { ...LIST, description: 'save: what the next session should read first.' },
-  index: { type: 'integer', description: 'restore: which record, 0 = newest (see list).' },
+  index: {
+    type: 'integer',
+    description: 'On restore, omit the index or use 0 to prefer the current session. Use 1 or higher to select that numbered entry from checkpoint(list).',
+  },
   project_path: PROJECT,
 } as const
 

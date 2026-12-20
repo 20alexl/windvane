@@ -152,6 +152,29 @@ def test_a_daemon_too_old_to_know_the_hook_leaves_it_to_run_here(client, tmp_pat
         srv.close()
 
 
+def test_a_codex_prompt_runs_locally_when_an_older_daemon_refuses_it(tmp_path, monkeypatch):
+    from windvane.codex import hooks
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_bytes(b"[project]\n")
+    srv, t, got = _fake_daemon(tmp_path, {"error": "unsupported hook_event 'codex_prompt_json'"})
+    try:
+        with monkeypatch.context() as patch:
+            patch.setenv("WINDVANE_LIVE_MINE", "0")
+            patch.setenv("WINDVANE_DEFAULT_RULES", "0")
+            patch.delenv("WINDVANE_RESULT_BUDGET", raising=False)
+            answer = hooks.handle({"hook_event_name": "UserPromptSubmit", "session_id": "main",
+                                   "cwd": str(project), "prompt": "Check the project"})
+    finally:
+        t.join(5)
+        srv.close()
+    assert got[0]["hook_event"] == "codex_prompt_json"
+    block = json.loads(answer)["hookSpecificOutput"]
+    assert block["hookEventName"] == "UserPromptSubmit"
+    assert "windvane session auto-started" in block["additionalContext"]
+
+
 @pytest.mark.parametrize("hook_type", GUARDS)
 def test_a_guard_whose_reply_was_lost_runs_here(client, tmp_path: Path, hook_type):
     """A guard's answer is its output: without one the call it should have

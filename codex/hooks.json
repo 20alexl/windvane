@@ -5,8 +5,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -S -c \"import os,sys; sys.path.insert(0,os.environ['PLUGIN_ROOT']); from windvane.codex.hooks import main; main()\"",
-            "commandWindows": "python -I -S -c \"import os,sys; sys.path.insert(0,os.environ['PLUGIN_ROOT']); from windvane.codex.hooks import main; main()\"",
+            "command": "python3 -I -S -c \"with __import__('contextlib').suppress(Exception,SystemExit): import os,sys; sys.path.insert(0,os.getenv('PLUGIN_ROOT') or sys.exit()); from windvane.codex.hooks import main; main()\"",
+            "commandWindows": "python -I -S -c \"with __import__('contextlib').suppress(Exception,SystemExit): import os,sys; sys.path.insert(0,os.getenv('PLUGIN_ROOT') or sys.exit()); from windvane.codex.hooks import main; main()\"",
             "timeout": 10
           }
         ]
@@ -17,8 +17,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -S -c \"import os,sys; sys.path.insert(0,os.environ['PLUGIN_ROOT']); from windvane.codex.hooks import main; main()\"",
-            "commandWindows": "python -I -S -c \"import os,sys; sys.path.insert(0,os.environ['PLUGIN_ROOT']); from windvane.codex.hooks import main; main()\"",
+            "command": "python3 -I -S -c \"with __import__('contextlib').suppress(Exception,SystemExit): import os,sys; sys.path.insert(0,os.getenv('PLUGIN_ROOT') or sys.exit()); from windvane.codex.hooks import main; main()\"",
+            "commandWindows": "python -I -S -c \"with __import__('contextlib').suppress(Exception,SystemExit): import os,sys; sys.path.insert(0,os.getenv('PLUGIN_ROOT') or sys.exit()); from windvane.codex.hooks import main; main()\"",
             "timeout": 10
           }
         ]
@@ -29,8 +29,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -S -c \"import os,sys; sys.path.insert(0,os.environ['PLUGIN_ROOT']); from windvane.codex.hooks import main; main()\"",
-            "commandWindows": "python -I -S -c \"import os,sys; sys.path.insert(0,os.environ['PLUGIN_ROOT']); from windvane.codex.hooks import main; main()\"",
+            "command": "python3 -I -S -c \"with __import__('contextlib').suppress(Exception,SystemExit): import os,sys; sys.path.insert(0,os.getenv('PLUGIN_ROOT') or sys.exit()); from windvane.codex.hooks import main; main()\"",
+            "commandWindows": "python -I -S -c \"with __import__('contextlib').suppress(Exception,SystemExit): import os,sys; sys.path.insert(0,os.getenv('PLUGIN_ROOT') or sys.exit()); from windvane.codex.hooks import main; main()\"",
             "timeout": 10
           }
         ]
@@ -41,8 +41,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -S -c \"import os,sys; sys.path.insert(0,os.environ['PLUGIN_ROOT']); from windvane.codex.hooks import main; main()\"",
-            "commandWindows": "python -I -S -c \"import os,sys; sys.path.insert(0,os.environ['PLUGIN_ROOT']); from windvane.codex.hooks import main; main()\"",
+            "command": "python3 -I -S -c \"with __import__('contextlib').suppress(Exception,SystemExit): import os,sys; sys.path.insert(0,os.getenv('PLUGIN_ROOT') or sys.exit()); from windvane.codex.hooks import main; main()\"",
+            "commandWindows": "python -I -S -c \"with __import__('contextlib').suppress(Exception,SystemExit): import os,sys; sys.path.insert(0,os.getenv('PLUGIN_ROOT') or sys.exit()); from windvane.codex.hooks import main; main()\"",
             "timeout": 3
           }
         ]
@@ -53,8 +53,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -S -c \"import os,sys; sys.path.insert(0,os.environ['PLUGIN_ROOT']); from windvane.codex.hooks import main; main()\"",
-            "commandWindows": "python -I -S -c \"import os,sys; sys.path.insert(0,os.environ['PLUGIN_ROOT']); from windvane.codex.hooks import main; main()\"",
+            "command": "python3 -I -S -c \"with __import__('contextlib').suppress(Exception,SystemExit): import os,sys; sys.path.insert(0,os.getenv('PLUGIN_ROOT') or sys.exit()); from windvane.codex.hooks import main; main()\"",
+            "commandWindows": "python -I -S -c \"with __import__('contextlib').suppress(Exception,SystemExit): import os,sys; sys.path.insert(0,os.getenv('PLUGIN_ROOT') or sys.exit()); from windvane.codex.hooks import main; main()\"",
             "timeout": 10
           }
         ]
@@ -65,8 +65,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -S -c \"import os,sys; sys.path.insert(0,os.environ['PLUGIN_ROOT']); from windvane.codex.hooks import main; main()\"",
-            "commandWindows": "python -I -S -c \"import os,sys; sys.path.insert(0,os.environ['PLUGIN_ROOT']); from windvane.codex.hooks import main; main()\"",
+            "command": "python3 -I -S -c \"with __import__('contextlib').suppress(Exception,SystemExit): import os,sys; sys.path.insert(0,os.getenv('PLUGIN_ROOT') or sys.exit()); from windvane.codex.hooks import main; main()\"",
+            "commandWindows": "python -I -S -c \"with __import__('contextlib').suppress(Exception,SystemExit): import os,sys; sys.path.insert(0,os.getenv('PLUGIN_ROOT') or sys.exit()); from windvane.codex.hooks import main; main()\"",
             "timeout": 10
           }
         ]
@@ -77,8 +77,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -S -c \"import os,sys; sys.path.insert(0,os.environ['PLUGIN_ROOT']); from windvane.codex.hooks import main; main()\"",
-            "commandWindows": "python -I -S -c \"import os,sys; sys.path.insert(0,os.environ['PLUGIN_ROOT']); from windvane.codex.hooks import main; main()\"",
+            "command": "python3 -I -S -c \"with __import__('contextlib').suppress(Exception,SystemExit): import os,sys; sys.path.insert(0,os.getenv('PLUGIN_ROOT') or sys.exit()); from windvane.codex.hooks import main; main()\"",
+            "commandWindows": "python -I -S -c \"with __import__('contextlib').suppress(Exception,SystemExit): import os,sys; sys.path.insert(0,os.getenv('PLUGIN_ROOT') or sys.exit()); from windvane.codex.hooks import main; main()\"",
             "timeout": 10
           }
         ]

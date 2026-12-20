@@ -1055,6 +1055,51 @@ def test_stop_refreshes_a_save_made_after_the_turns_edits_with_the_turns_own_rep
     assert sum(1 for h in ck.read_history(ck.candidate_dirs(str(proj))) if h["kind"] == "manual") == 1
 
 
+@pytest.mark.parametrize("event", ["pre_compact_json", "post_compact_json"])
+def test_compaction_keeps_an_update_made_during_history_reads(tmp_path: Path, monkeypatch, event):
+    from windvane import checkpoints as ck, pressure
+
+    proj = _proj(tmp_path)
+    sid = "s-interleaved"
+    transcript = tmp_path / "turn.jsonl"
+    _edit_transcript(transcript, proj / "parser.py")
+    read_history = ck.read_history
+    updated = False
+
+    def read_while_another_hook_writes(*args, **kwargs):
+        nonlocal updated
+        if not updated:
+            updated = True
+            live = common.load_state()
+            live["last_prompt"] = "Review the parser"
+            pressure.note_stop(live)
+            common.save_state(live)
+        return read_history(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setenv("CLAUDE_PROJECT_DIR", str(proj))
+        patch.setenv("CLAUDE_CODE_SESSION_ID", sid)
+        saved = ck.ContextGuard().save_checkpoint(
+            "Parser", "Review", [], [], [], project_path=str(proj),
+            handoff_summary="Plan the parser", drafted_fields=["handoff_summary"])
+        assert saved.status == "success"
+        _run("post_edit_json", {"session_id": sid, "tool_name": "Edit",
+                                "tool_input": {"file_path": str(proj / "parser.py")}})
+        patch.setattr(ck, "read_history", read_while_another_hook_writes)
+        _run(event, {"session_id": sid, "trigger": "auto", "cwd": str(proj), "transcript_path": str(transcript)})
+
+    assert updated
+    state = _state(tmp_path / "store", sid)
+    assert state.get("last_prompt") == "Review the parser"
+    assert state["pressure"]["stops_total"] == 1
+    if event == "pre_compact_json":
+        assert state["compact_draft"]["session_id"] == sid
+        assert state["pressure"]["edits_at_manual_checkpoint"] == 1
+    else:
+        assert state["pressure"]["cycle"] == 1
+        assert state["pressure"]["compactions"][-1]["restored"]["task_id"] == saved.data["task_id"]
+
+
 def test_pre_compact_banks_the_draft_to_the_ring(tmp_path: Path, monkeypatch):
     pytest.importorskip("windvane.draft")
     proj = _proj(tmp_path)

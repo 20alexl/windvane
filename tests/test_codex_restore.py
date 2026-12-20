@@ -1,4 +1,4 @@
-"""Both clients use the same ring. Only a fresh start follows the project's latest save."""
+"""Shared project checkpoints, session recovery and labelled fallback across both clients."""
 
 import json
 from pathlib import Path
@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from windvane import checkpoints as ck, events
+from windvane import checkpoints as ck, events, pressure, tools
 from windvane.codex import hooks
 from windvane.codex.session import session_key
 from windvane.events import common
@@ -52,6 +52,30 @@ def _event(project, host, name, event, **fields):
     return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
 
 
+@pytest.mark.parametrize("tool", ["checkpoint", "compact_now"])
+def test_pressure_sees_a_sessionless_save_after_compaction(project, tool):
+    _event(project, "claude", "active", "SessionStart", source="startup")
+    transcript = Path(project) / "turns.jsonl"
+    prompt = {"type": "user", "uuid": "u", "message": {"role": "user", "content": "Review the release"}}
+    transcript.write_bytes((json.dumps(prompt) + "\n").encode())
+    _event(project, "claude", "active", "PreCompact", trigger="auto", transcript_path=str(transcript))
+    _event(project, "claude", "active", "PostCompact", trigger="auto")
+
+    # The Claude tool process has no session ID. Its save reaches only the ring.
+    since = time.time() - 1
+    args = {"project_path": project}
+    if tool == "checkpoint":
+        args.update(operation="save", task_description="Prepared the release")
+    reply = tools.run({"tool": tool, "arguments": args})
+    assert not reply["isError"], reply
+    with ck.session_scope("active"):
+        assert common.load_state()["compact_draft"]["kind"] == "auto"
+        assert pressure._ring_manual_after(project, since)
+        assert pressure._ring_compact_now_after(project, since) == (tool == "compact_now")
+        saved = common.get_checkpoint_data(project)
+        assert saved["kind"] == "manual" and not saved.get("session_id")
+
+
 @pytest.mark.parametrize("other", ["claude", "codex"])
 def test_concurrent_sessions_restore_their_own_work(project, other):
     sessions = [("claude", "left"), (other, "right")]
@@ -66,7 +90,7 @@ def test_concurrent_sessions_restore_their_own_work(project, other):
         assert f"Verify {name} task" in banner and peer + " task" not in banner
         assert "saved in " not in banner
         with ck.session_scope(_sid(host, name)):
-            assert common.get_handoff_data(project)["session_id"] == _sid(host, name)
+            assert common.get_handoff_data(project)["session_id"] == _sid(other, "right")
             restored = ck.ContextGuard().restore_checkpoint(project_path=project)
             assert name + " task" in restored.reasoning and peer + " task" not in restored.reasoning
 
@@ -109,6 +133,35 @@ def test_draft_wins_even_when_other_session_holds_project_pointer(project, host)
         assert "Draft the release notes" in ck.ContextGuard().restore_checkpoint(project_path=project).reasoning
 
 
+def test_thin_claude_draft_keeps_the_prior_sessions_checkpoint_teaser(project):
+    tid = _save(project, "claude", "prior", "Earlier release")
+    _event(project, "claude", "restarted", "SessionStart", source="startup")
+    _event(project, "claude", "restarted", "PreCompact", trigger="auto")
+    _event(project, "claude", "restarted", "PostCompact", trigger="auto")
+    with ck.session_scope("restarted"):
+        assert "compact_draft" not in common.load_state()
+    banner = _event(project, "claude", "restarted", "SessionStart", source="compact")
+    # The checkpoint block emitted by the pre-port Claude hook.
+    assert banner.endswith(
+        f"CHECKPOINT [manual, 0.0h ago, shared project, {tid}, another session's]: Earlier release\n"
+        "  Saved by another session in this folder, not this one's state. Restore it by its task_id"
+        " only if it is the work you were asked to continue.\n"
+        "  Current step: Check Earlier release\n"
+        "  Pending: 1 steps\n"
+        "  Next: Verify Earlier release"
+    )
+
+
+def test_index_zero_keeps_the_legacy_file_fallback(project):
+    ring = ck.register_project_ring(project)
+    (ring / "latest_checkpoint.json").write_bytes(b'{"task_description": "Imported task"}')
+    args = {"operation": "restore", "project_path": project}
+    default = tools.run({"tool": "checkpoint", "arguments": args})
+    zero = tools.run({"tool": "checkpoint", "arguments": dict(args, index=0)})
+    assert "Imported task" in default["text"]
+    assert zero["text"] == default["text"]
+
+
 def test_mixed_history_labels_and_explicit_choices(project):
     first = _save(project, "claude", "one", "Original")
     last = _save(project, "codex", "two", "Latest")
@@ -117,13 +170,17 @@ def test_mixed_history_labels_and_explicit_choices(project):
         listing = guard.list_checkpoints(project).data["checkpoints"]
         assert "codex" in listing[0] and "Latest" in listing[0]
         assert "claude" in listing[1] and "Original" in listing[1]
-        assert "Original" in guard.restore_checkpoint(project_path=project).reasoning
-        for idx, tid, host, name in ((0, last, "codex", "Latest"), (1, first, "claude", "Original")):
+        default = guard.restore_checkpoint(project_path=project)
+        assert "Original" in default.reasoning
+        assert guard.restore_checkpoint(project_path=project, index=0).reasoning == default.reasoning
+        with ck.session_scope("fresh"):
+            assert "Latest" in guard.restore_checkpoint(project_path=project, index=0).reasoning
+            assert "Original" in guard.restore_checkpoint(project_path=project, index=1).reasoning
+        for tid, host, name in ((last, "codex", "Latest"), (first, "claude", "Original")):
             task = ck.global_ring_dir() / f"{tid}.json"
             assert json.loads(task.read_bytes())["host"] == host
-            for result in (guard.restore_checkpoint(tid, project),
-                           guard.restore_checkpoint(project_path=project, index=idx)):
-                assert host in result.reasoning and name in result.reasoning
+            result = guard.restore_checkpoint(tid, project)
+            assert host in result.reasoning and name in result.reasoning
             task.unlink()
             assert name in guard.restore_checkpoint(tid, project).reasoning
 

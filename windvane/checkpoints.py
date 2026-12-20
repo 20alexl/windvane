@@ -785,10 +785,11 @@ class ContextGuard:
         )
 
     def restore_checkpoint(
-        self, task_id: Optional[str] = None, project_path: Optional[str] = None, index: Optional[int] = None,
+        self, task_id: Optional[str] = None, project_path: Optional[str] = None, index: int = 0,
     ) -> Response:
         """Prefer this session's live checkpoint or draft before the project
-        fallback. An explicit ID or list index selects that record directly."""
+        fallback. Zero keeps this default. A task ID or a positive list
+        index selects that record directly."""
         work_log = WorkLog()
         work_log.what_i_tried.append("restoring checkpoint")
         data = None
@@ -796,7 +797,7 @@ class ContextGuard:
         if not task_id:
             try:
                 dirs = candidate_dirs(project_path or "")
-                if index is not None:
+                if index:
                     data = get_by_index(dirs, index)
                 else:
                     try:
@@ -812,8 +813,8 @@ class ContextGuard:
             except Exception:
                 data = None
 
-        # An explicit index addresses the ring only, never the legacy file.
-        if data is None and not task_id and index is not None:
+        # Index zero also keeps the legacy single-file fallback.
+        if data is None and not task_id and index:
             return Response(
                 status="not_found",
                 confidence="high",
@@ -940,7 +941,7 @@ class ContextGuard:
 
     def list_checkpoints(self, project_path: str = "") -> Response:
         """The ring, index 0 first (the project's pick), then newest first,
-        with age, kind and a summary; ``restore`` with ``index=N`` reaches one."""
+        with age, kind and a summary. Positive restore indices follow this order."""
         work_log = WorkLog()
         work_log.what_i_tried.append("listing checkpoints")
         try:

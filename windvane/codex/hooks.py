@@ -13,14 +13,14 @@ from windvane.privacy import redact
 from windvane.tools import _repo_root
 
 
+# Distinct names let older daemons decline Codex events for local handling.
 _EVENTS = {
-    "SessionStart": "session_start_json",
-    # A pre-port daemon must decline this event so the local adapter runs.
+    "SessionStart": "codex_session_start_json",
     "UserPromptSubmit": "codex_prompt_json",
-    "Stop": "stop_json",
-    "SessionEnd": "session_end_json",
-    "PreCompact": "pre_compact_json",
-    "PostCompact": "post_compact_json",
+    "Stop": "codex_stop_json",
+    "SessionEnd": "codex_session_end_json",
+    "PreCompact": "codex_pre_compact_json",
+    "PostCompact": "codex_post_compact_json",
     "SubagentStart": "codex_subagent_start_json",
 }
 _CONTEXT = {"SessionStart", "UserPromptSubmit", "SubagentStart"}

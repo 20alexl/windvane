@@ -352,7 +352,7 @@ def mark_session_started(
         pass
 
 
-def mark_session_ended():
+def mark_session_ended(*, keep_project: bool = False):
     """Mark that the session ended - preserve files for next session's context."""
     state = load_state()
 
@@ -371,7 +371,8 @@ def mark_session_ended():
     # days of one session, never one flip. The state file is one per
     # session, so the status needs no reset.
     state["files_edited_this_session"] = []
-    state["active_project"] = ""
+    if not keep_project:
+        state["active_project"] = ""
 
     save_state(state)
 
@@ -641,13 +642,9 @@ def get_handoff_data(project_dir: str = "") -> dict:
     try:
         from windvane import checkpoints as _hs
 
-        dirs = _handoff_candidate_dirs(project_dir)
-        if _session_id:
-            run = load_state().get("run") or {}
-            own, _ = _session_restore(dirs, _session_id, run.get("transcript_path", ""), project_dir)
-            if own:
-                return own
-        return _hs.read_latest(dirs, max_age_hours=48) or {}
+        # A tool can save without a session ID. Pressure checks must see
+        # that save even when the calling session has its own older draft.
+        return _hs.read_latest(_handoff_candidate_dirs(project_dir), max_age_hours=48) or {}
     except Exception:
         return {}
 
@@ -1904,9 +1901,9 @@ def _rules_block(work_project: str, project_memory: "dict | None" = None, shown:
 def _banner_checkpoint(project_dir: str, work_project: str, source: str, has_resume_files: bool, transcript: str) -> tuple:
     """(record, skipped) the banner restores. On resume and compact THIS
     session's own newest deliberate checkpoint comes first (session_id on
-    the ring record), skipping one the user rewound past. A compacted
-    session falls back only to its own draft. The banner renders it whole on resume/compact
-    (_format_restored_full), as a teaser on a fresh start."""
+    the ring record), skipping one the user rewound past, then its own
+    draft. Without either, show the project's checkpoint as a labelled
+    pointer, just as on a fresh start."""
     restored: "dict | None" = {}
     skipped: list = []
     if source in ("resume", "compact"):
@@ -1922,9 +1919,6 @@ def _banner_checkpoint(project_dir: str, work_project: str, source: str, has_res
             restored, skipped = {}, []
     if restored:
         return restored, skipped
-    if source == "compact" and _session_id:
-        # A session with no save or draft must not take over a sibling's work.
-        return {}, skipped
     restored = {}
     if has_resume_files:
         restored = get_handoff_data(work_project)

@@ -1054,7 +1054,8 @@ def test_codex_and_claude_share_one_warm_store_but_separate_sessions(ss, listene
     assert "Claude task" in claude("checkpoint", operation="restore")
     assert "First task" in claude("checkpoint", operation="list")
     assert "Claude task" in codex("root", "checkpoint", operation="list")
-    assert "First task" in claude("checkpoint", operation="restore", index=0)
+    assert "Claude task" in claude("checkpoint", operation="restore", index=0)
+    assert "Second task" in codex("child", "checkpoint", operation="restore", index=0)
     for directory in directories:
         assert not (directory / "codex").exists()
         pointer = json.loads((directory / checkpoints.LATEST_FILENAME).read_bytes())

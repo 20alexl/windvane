@@ -13,8 +13,8 @@ The recorder drafts the whole checkpoint: the task, the current step, completed 
 
 - `checkpoint(operation="save")` with no other argument accepts the draft. This is the normal call; a bare `checkpoint()` means the same.
 - A field you pass amends that field and keeps the rest of the draft: `task_description`, `current_step`, `completed_steps`, `pending_steps`, `files_involved`, `handoff_summary`, `handoff_warnings`, `handoff_context_needed`.
-- `checkpoint(operation="restore")` reads one back. `index` picks an older record, 0 is the newest.
-- `checkpoint(operation="list")` shows the ring, newest first.
+- `checkpoint(operation="restore")` with no index or with `index=0` prefers this session's checkpoint or draft, then falls back to the project's latest checkpoint.
+- `checkpoint(operation="list")` shows the project's history. Use `index=1` or higher to restore the entry with that number. The entry marked `[0]` can differ from your session's checkpoint.
 
 Save when a unit of work has closed. A save never compacts, so save at every step end. The save's reply gives the fill as a percent of the compaction point and, past the person's early mark, puts the compaction to you: call `compact_now` now and end the turn, and carry on only if the next step needs something only this context holds, such as an edit half made or a result not yet written down. Decide there; if the turn ends without a `compact_now`, the next turn opens with the same question once. The context notes say where the fill stands, as a percent of the compaction point, three times per cycle: `COMPACT AT A STEP END` (the person's early mark: no hurry; finish the step, save, and call `compact_now` if the phase has closed, else carry on), `Context pressure` (the heads-up: finish the step, start nothing long, compact at its end) and `CHECKPOINT NOW` (the last call: finish the step in hand, save, call `compact_now` and end the turn, since auto-compaction is next). A compaction keeps only what was banked.
 

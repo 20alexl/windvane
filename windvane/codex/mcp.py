@@ -81,7 +81,9 @@ class Server:
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "windvane", "version": __version__},
             }
-        elif not self.ready:
+        # Codex probes server/discover before initialization. Method not
+        # found tells it to continue with the standard initialize handshake.
+        elif not self.ready and method != "server/discover":
             return _error(-32002, "Initialize the server first", id_)
         elif method == "tools/list":
             result = {"tools": list(CATALOG.values())}

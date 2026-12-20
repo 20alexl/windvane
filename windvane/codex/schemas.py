@@ -31,7 +31,11 @@ _FIELDS = {
         "handoff_summary": _text("The note the next session should read first."),
         "handoff_warnings": _list("What the next session must avoid."),
         "handoff_context_needed": _list("What to read before continuing."),
-        "index": {"type": "integer", "description": "Restore a listed checkpoint by index. Omit to prefer this session's checkpoint."},
+        "index": {
+            "type": "integer",
+            "description": "On restore, omit the index or use 0 to prefer the current session. "
+                           "Use 1 or higher to select that numbered entry from checkpoint(list).",
+        },
         "task_id": _text("Restore the specific task ID returned by a save."),
     },
     "compact_now": {},

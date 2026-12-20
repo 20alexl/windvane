@@ -50,8 +50,7 @@ def _precompact_handoff(project_dir: str, state: dict, handoff_project: str, tri
         turn_saved = float(_ps.get("last_manual_checkpoint_at") or 0.0) > float(_ps.get("last_stop_at") or 0.0)
     except Exception:
         turn_saved = False
-    if _cd.refresh_deliberate(record, project_dir, c._session_id, transcript, state, turn_saved=turn_saved) is not None:
-        state["draft_refreshed"] = True
+    _cd.refresh_deliberate(record, project_dir, c._session_id, transcript, state, turn_saved=turn_saved)
     if not ctx:
         ctx = _get_session_context_for_handoff(handoff_project)
     entry = _cd.ring_record(record, c._session_id, trigger)
@@ -86,6 +85,7 @@ def _hook_pre_compact(project_dir: str) -> None:
             trigger = data.get("trigger", "auto")
 
         state = load_state()
+        prior_mark = (state.get("pressure") or {}).get("edits_at_manual_checkpoint")
 
         # Target the ring of the sub-project this session worked in, not
         # the cwd (same resolution the stop hook uses).
@@ -101,16 +101,20 @@ def _hook_pre_compact(project_dir: str) -> None:
             handoff,
             [_project_hash_dir(handoff_project), _global_handoff_dir()],
         )
-        # write_handoff has already cleaned this draft. The shared pointer
-        # may be held by someone else's save, or move before re-entry.
-        refreshed = state.pop("draft_refreshed", None)
-        if c._session_id:
-            if handoff.get("task_description") or not _hs.is_trivial_auto(handoff):
-                state["compact_draft"] = handoff
-            else:
-                state.pop("compact_draft", None)
-        if refreshed or c._session_id:
-            save_state(state)
+        # Another hook can write during the transcript read or the ring
+        # lock wait. Carry over only the edit mark moved by the refresh,
+        # and only while a newer checkpoint has not moved it again.
+        mark = (state.get("pressure") or {}).get("edits_at_manual_checkpoint")
+        if c._session_id or mark != prior_mark:
+            live = load_state()
+            if mark != prior_mark and (live.get("pressure") or {}).get("edits_at_manual_checkpoint") == prior_mark:
+                live.setdefault("pressure", {})["edits_at_manual_checkpoint"] = mark
+            if c._session_id:
+                if handoff.get("task_description") or not _hs.is_trivial_auto(handoff):
+                    live["compact_draft"] = handoff
+                else:
+                    live.pop("compact_draft", None)
+            save_state(live)
 
         if c.is_codex():
             return
@@ -145,15 +149,16 @@ def _hook_post_compact(project_dir: str) -> None:
 
         state = load_state()
         pressure.note_compaction(state)
-        try:
-            # Use the banner's own selection, including a draft that did
-            # not displace a different session's deliberate checkpoint.
-            transcript = (state.get("run") or {}).get("transcript_path", "")
-            work_project = session_project(project_dir, state)
-            handoff, _ = c._banner_checkpoint(project_dir, work_project, "compact", False, transcript)
-            if handoff:
-                pressure.note_restored(state, handoff)
-        finally:
+        save_state(state)
+
+        # The banner can scan both history and the transcript. Pick up
+        # state written by other hooks while that scan ran.
+        transcript = (state.get("run") or {}).get("transcript_path", "")
+        work_project = session_project(project_dir, state)
+        handoff, _ = c._banner_checkpoint(project_dir, work_project, "compact", False, transcript)
+        if handoff:
+            state = load_state()
+            pressure.note_restored(state, handoff)
             save_state(state)
     except Exception:
         pass

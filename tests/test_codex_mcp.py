@@ -51,6 +51,18 @@ def encode(messages):
     return b"".join(json.dumps(msg).encode() + b"\n" for msg in messages)
 
 
+def test_discovery_before_initialize_allows_the_standard_handshake():
+    # Codex probes discovery before falling back to initialize.
+    probe = rpc("server/discover", {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}, "probe")
+    source = BytesIO(encode([probe, *handshake(), rpc("tools/list", ident="list")]))
+    sink = BytesIO()
+    mcp.serve(source, sink)
+    discovery, initialized, catalog = map(json.loads, sink.getvalue().splitlines())
+    assert discovery["id"] == "probe" and discovery["error"]["code"] == -32601
+    assert initialized["result"]["protocolVersion"] == "2025-11-25"
+    assert len(catalog["result"]["tools"]) == 6
+
+
 def test_catalog_and_framing(monkeypatch):
     def unexpected(_):
         pytest.fail("Catalog or notification dispatched a tool")
