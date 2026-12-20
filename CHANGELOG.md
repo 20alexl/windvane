@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **[windvane for Codex CLI](docs/codex.md).** A local plugin brings the six tools and session hooks to Codex. Start a new chat in either app to see the latest project checkpoint and which app saved it. Both apps use the same limited history. In Codex, context warnings are estimates and you run `/compact` yourself after a save.
+- **Search local Codex sessions.** Reindex to include prompts, final replies and tool results in keyword and hybrid searches. The miner checks project ownership and redacts text before saving previews. A Codex indexing failure leaves Claude Code's updates intact.
 - **`mine struggles` finds recurring trouble in the selected store.** It now looks for recorded mistakes in the same windvane store as the session index. Previously it looked in the daemon’s working directory and could report no patterns even when several sessions had errors in the same file.
 - **`mine decisions` shows the right conversation and redacts nearby secrets.** When the same text appears twice in a session, each result now shows the messages around that occurrence. The surrounding messages go through the same secret filter as the search results.
 

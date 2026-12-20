@@ -2,7 +2,7 @@
 
 # windvane
 
-The babysitter for long Claude Code sessions. Session state that survives the context window.
+The babysitter for long Claude Code sessions. Session state that survives the context window. For Codex CLI, see the [Codex setup guide](docs/codex.md).
 
 Without it, keeping a long session on track is a watch: the context fill, the moment to ask for a checkpoint, the moment to compact, whether the work was picked back up. windvane keeps that watch. The fill is read on a timer, the checkpoint is drafted when it is needed, the compaction comes at a turn boundary once the state is banked, and when Claude Code does not pick the work back up by itself, one prompt of windvane's resumes it, so the model carries on without a hand on it and without stalling near a full window.
 
@@ -13,6 +13,12 @@ The principle: never ask the model to write what the machine can record.
 ![windvane demo](demo/windvane.gif)
 
 ## Install
+
+### Codex CLI
+
+Use the [local Codex plugin](docs/codex.md) for the six windvane tools, project rules, checkpoints and local session search. Claude Code and Codex share the store by default. In Codex, `compact_now` saves a checkpoint and asks you to type `/compact`. The automatic step-end compaction and the displays described below belong to Claude Code.
+
+### Claude Code
 
 ```bash
 git clone https://github.com/20alexl/windvane.git windvane

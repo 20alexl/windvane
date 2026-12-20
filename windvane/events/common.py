@@ -996,7 +996,7 @@ def _format_restored_context(entry: dict) -> list[str]:
 
     label = f"{entry.get('kind', 'auto')}, {age:.1f}h ago"
     host = checkpoint_host(entry)
-    if host != session_host(_session_id):
+    if host != session_host(_session_id) or (host == "codex" and entry.get("_another_session")):
         label += ", saved in Codex" if host == "codex" else ", saved in Claude Code"
     if sub:
         label += f", {sub}"
