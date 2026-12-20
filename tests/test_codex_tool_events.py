@@ -225,3 +225,93 @@ def test_add_file_checks_write_detectors_and_keeps_patch_body_private(project):
     reply = _tool(project, "apply_patch", PATCH, pre=True)
     assert "Check new file names" in reply["additionalContext"]
     assert "*** Begin Patch" not in str(_state())
+
+
+def test_patch_guidance_checks_only_proven_added_imports_per_file(project, monkeypatch):
+    from windvane import precheck
+
+    (project / "one.py").write_bytes(b"from lib import Keep\nfrom lib import Old\n")
+    seen = []
+    monkeypatch.setattr(precheck, "blast_radius", lambda file, owner: "impact " + Path(file).name)
+    monkeypatch.setattr(precheck, "precheck_edit", lambda file, text, owner:
+                        seen.append((Path(file).name, text)) or "imports " + Path(file).name)
+    patch = """*** Begin Patch
+*** Update File: one.py
+@@
+ from lib import Keep
+-from lib import Old
++from lib import New
+*** Add File: two.py
++from lib import Other
++note = 'private body'
+*** Update File: missing.py
+@@
+-unknown
++import missing
+*** End Patch"""
+    reply = _tool(project, "apply_patch", {"command": patch}, pre=True)["additionalContext"]
+    assert seen == [("one.py", "from lib import New"), ("two.py", "from lib import Other")]
+    for file in ("one.py", "two.py"):
+        assert f"impact {file}" in reply and f"imports {file}" in reply
+    assert "private body" not in reply + str(_state())
+
+
+@pytest.mark.parametrize("name,args", [
+    ("Bash", {"command": "cat -- src/one.py"}),
+    ("Bash", {"command": "Get-Content -LiteralPath 'src/one.py'"}),
+    ("Read", {"file_path": "src/one.py"}),
+    ("read_file", {"path": "src/one.py"}),
+])
+def test_read_orients_once_with_file_memories_and_no_child_or_shell_guess(project, monkeypatch, name, args):
+    _seed(project)
+    (project / "src").mkdir()
+    (project / "src/one.py").touch()
+    monkeypatch.setattr("windvane.precheck.read_context", lambda file, owner: "symbols " + Path(file).name)
+    for command in ("cat src/*.py", "cat src/one.py | sort", "cat ../one.py", "echo cat src/one.py",
+                    "git commit -F src/one.py", "cat src/one.py; cat src/two.py", "cat $file"):
+        assert not _tool(project, "Bash", {"command": command}, pre=True)
+    child = _tool(project, name, args, pre=True, agent_id="child")
+    assert "windvane-read-context" not in str(child) and "dropped a column" not in str(child)
+    text = _tool(project, name, args, pre=True)["additionalContext"]
+    assert "symbols one.py" in text and "dropped a column" in text and "missed a row" not in text
+    assert not _tool(project, "Bash", {"command": "cat src/one.py"}, pre=True, call="another")
+
+
+def test_first_unambiguous_edit_scopes_deferred_workspace_guidance(project):
+    sub = project / "sub"
+    sub.mkdir()
+    (sub / "pyproject.toml").touch()
+    checkpoints.register_project_ring(str(sub))
+    common._record_test_command(str(sub), "python -m pytest tests/test_sub_only.py", True)
+    banner = hooks.handle(dict(hook_event_name="SessionStart", cwd=str(project), session_id="root", source="startup"))
+    assert "test_sub_only" not in banner and _state()["patterns_deferred"]
+    edit = {"command": "*** Begin Patch\n*** Add File: sub/m.py\n+pass\n*** End Patch"}
+    assert "test_sub_only" in _tool(project, "apply_patch", edit, pre=True)["additionalContext"]
+    assert "test_sub_only" not in str(_tool(project, "apply_patch", edit, pre=True, call="second"))
+
+
+def test_ambiguous_patches_supply_no_import_or_body_to_the_daemon(project):
+    from windvane.codex.tool_events import tool_payload
+
+    (project / "one.py").write_bytes(b"import old\nimport old\n")
+    body = """*** Begin Patch
+*** Update File: one.py
+@@
+-import old
++import accidental
+*** Add File: bad.py
++import incomplete(
+*** Add File: repeated.py
++import first
+*** Add File: ./repeated.py
++import second
+*** Add File: strings.py
++payload = '''
++import string_only
++'''
+*** End Patch"""
+    data = dict(session_id="root", cwd=str(project), tool_use_id="c", turn_id="t", tool_name="apply_patch",
+                tool_input={"command": body})
+    sent = tool_payload("PreToolUse", data)
+    assert len(sent["targets"]) == 4 and not sent.get("imports")
+    assert "import " not in json.dumps(sent)

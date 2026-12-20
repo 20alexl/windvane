@@ -122,11 +122,38 @@ def pre_tool(project_dir: str) -> None:
             lines.append(compliance.rule_text(matched, data["permission_mode"], note))
         if data.get("targets") and not c.check_session_active(project_dir):
             c.mark_session_started(project_dir)
-        for path in data.get("targets", {}):
-            reminder = checks.reminder_for_edit(c.get_project_dir(path), path)
-            if reminder:
-                lines.append(f"{path}\n{reminder}")
+        _file_guidance(project_dir, data, lines)
     c.emit_context("PreToolUse", "\n".join(lines))
+
+
+def _file_guidance(project: str, data: dict, lines: list) -> None:
+    from windvane import precheck
+    from windvane.events import pre_tool as checks
+    from windvane.paths import resolve_project_for_file
+
+    read = data.get("read_path")
+    if read:
+        reminder = checks.reminder_for_read(resolve_project_for_file(read, project), read)
+        if reminder:
+            lines.append(reminder)
+    owners = {path: resolve_project_for_file(path, project) for path in data.get("targets", {})}
+    if owners and not data.get("agent_id") and len(set(owners.values())) == 1:
+        state = c.load_state()
+        owner = next(iter(owners.values()))
+        if state.get("patterns_deferred") and not c._is_hub(owner):
+            from windvane.codex.history import orientation
+
+            lines.extend(orientation(owner, c._session_id))
+            state["patterns_deferred"] = False
+            c.save_state(state)
+    for path, owner in owners.items():
+        parts = [checks.reminder_for_edit(owner, path)]
+        imports = data.get("imports", {}).get(path)
+        if imports:
+            parts.append(precheck.precheck_edit(path, imports, owner))
+        parts.append(precheck.blast_radius(path, owner))
+        if any(parts):
+            lines.append("\n".join([path, *filter(None, parts)]))
 
 
 def post_tool(project_dir: str) -> None:

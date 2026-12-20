@@ -70,6 +70,12 @@ def tool_payload(event: str, data: dict) -> dict:
         payload["agent_id"] = agent
     elif event == "PostToolUse" and isinstance(data.get("transcript_path"), str):
         payload["codex_transcript_path"] = data["transcript_path"]
+    if event == "PreToolUse" and not agent:
+        from windvane.codex.guidance import read_path
+
+        read = read_path(name, args, data["cwd"])
+        if read:
+            payload["read_path"] = read
     if name == "Bash":
         if not isinstance(args.get("command"), str):
             raise ValueError("Missing shell command")
@@ -97,6 +103,13 @@ def tool_payload(event: str, data: dict) -> dict:
         # Never send a diff as the proposed contents of any single file.
         targets = patch_targets(command, data["cwd"], item)
         payload["targets"] = targets
+        if event == "PreToolUse":
+            from windvane.codex.guidance import proposed_imports
+
+            try:
+                payload["imports"] = clean(proposed_imports(command, data["cwd"]))
+            except Exception:
+                pass  # Optional hints must never cost the path its rule check.
         if targets:
             payload["tool_input"] = {"file_path": next(iter(targets))}
     elif event == "PostToolUse":
