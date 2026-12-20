@@ -26,7 +26,7 @@ codex plugin marketplace add "$market"
 codex plugin add windvane@windvane-local
 ```
 
-Stop on any error. The first command after setting `market` builds a new local directory. It refuses to overwrite an existing directory. The package contains the Python engine, license, Codex manifest, hooks and MCP settings. Keep this directory available to Codex. It is a snapshot, so editing the checkout will not update it. To use a new checkout, remove the old registration and build into a new directory.
+Stop on any error. The first command after setting `market` builds a new local directory. It refuses to overwrite an existing directory. If a build fails, delete its partial directory before you try again. The package contains the Python engine, license, Codex manifest, hooks and MCP settings. Installing copies the plugin into Codex's plugin cache, and the plugin commands still read this directory, so keep it. It is a snapshot, so editing the checkout will not update it. To use a new checkout, remove the old registration and build into a new directory.
 
 ### Trust and verify
 
@@ -73,11 +73,11 @@ If you keep project instructions in `AGENTS.md`, you can add a sentence such as 
 
 ## Sharing and limits
 
-Use absolute paths for `CODEX_HOME` and `WINDVANE_DIR` if you set them. The hooks run from the working project and the MCP server starts in the plugin directory.
+Use absolute paths for `CODEX_HOME` and `WINDVANE_DIR` if you set them. The hooks run from the working project and the MCP server starts in the installed plugin directory.
 
 - **Store.** Both apps use `~/.windvane` by default. They share project memory, rules, mistakes, indexed history and checkpoints. Each thread has separate recording state. To isolate Codex, set `$env:WINDVANE_DIR = Join-Path $HOME '.windvane-codex'` in PowerShell or `export WINDVANE_DIR="$HOME/.windvane-codex"` in Bash before launching Codex. Start the app from that environment so its hooks and server see the same setting. A separate store starts with its own history. To return to the default, unset the variable in the launching environment and restart.
 - **Checkpoints.** Both apps use the same **20 slots** in each project history and in the global history. Each new entry can displace an older one from either app. A fresh Codex chat shows the latest applicable project checkpoint as a labelled handoff. After compaction the session prefers its own save or draft. If neither is available, another session's entry is identified as such. To pick a handoff, ask for `checkpoint` with operation `list` and restore by task ID or a positive list index. Index zero prefers the current session.
-- **Compaction.** `compact_now` saves a draft and asks you to type `/compact`. It cannot schedule a Codex compaction. The fill estimate uses a matching recent response and model window. Windvane omits advice on stale, incomplete or conflicting measurements. The actual automatic threshold is unknown. Claude Code's pane, status segment and automatic step-end compaction are specific to that client.
+- **Compaction.** `compact_now` saves the drafted checkpoint and asks you to type `/compact`. It cannot schedule a Codex compaction. The fill estimate uses a matching recent response and model window. Windvane omits advice on stale, incomplete or conflicting measurements. The actual automatic threshold is unknown. Claude Code's pane, status segment and automatic step-end compaction are specific to that client.
 - **Recorder.** A shell result without a matching exit code is unknown. Missing or delayed rollout records can leave a draft incomplete. Review the checkpoint before relying on it.
 - **History.** Ask for `mine` with operation `reindex`, then `status` and `search` with a distinctive phrase. Codex contributes keyword matches to keyword and hybrid search. Semantic-only queries use the existing Claude vector index. Mining reads local rollouts under `$CODEX_HOME/sessions`, skips archived and review sessions and checks project ownership. Missing history and incomplete forks limit coverage.
 - **Privacy.** Windvane redacts recognized secrets before storing Codex search previews. Its patterns cannot recognize every secret. Original transcripts remain under Codex's control. Archiving does not erase old preview files or memories already saved to the windvane store.
