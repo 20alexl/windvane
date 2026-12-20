@@ -67,7 +67,7 @@ def refresh_index(project: str, storage: Path):
     remaining = _BYTES
     for source in sorted(found.values(), key=lambda s: s.modified, reverse=True):
         old = index.get_session(source.session_id)
-        if old and old.get("revision") == source.revision:
+        if old and "codex_usage" in old and old.get("revision") == source.revision:
             continue
         if source.size > remaining:
             continue

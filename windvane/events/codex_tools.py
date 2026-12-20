@@ -9,7 +9,7 @@ from windvane.events import common as c
 
 
 def permission_wait(project_dir: str) -> None:
-    """Abstain unconditionally. Only explicit autonomy enables passive notices."""
+    """Notify an explicitly unattended run of a wait. Leave the permission decision to the user."""
     from windvane import alerts, config
 
     data = c.read_payload()

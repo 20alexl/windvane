@@ -45,19 +45,23 @@ def _cwd(thread: dict) -> str:
 
 
 def _meter(thread: dict) -> dict:
+    from windvane.codex.status import meter_details
+
+    cwd = _cwd(thread)
+    project = _repo_root(cwd) if cwd else ""
+    extra = meter_details(thread, project)
+    suffix = f" · {extra}" if extra else ""
     # Codex supplies i64 counts. Totals span earlier turns, and the host's
     # percentage discounts an initial allowance that windvane counts.
     context = _object(_object(thread, "usage"), "context")
     used, window = context.get("used_tokens"), context.get("context_window_size")
     if type(used) is not int or type(window) is not int or not 0 < used <= window < 2**63:
-        return _line("windvane · context unknown", "status-metadata")
+        return _line("windvane · context unknown" + suffix, "status-metadata")
     blocks = 10 * used // window
     bar = "█" * blocks + "░" * (10 - blocks)
     label = f"windvane {bar} {used / window:.1%} · {used:,} / {window:,}"
-    cwd = _cwd(thread)
-    project = _repo_root(cwd) if cwd else ""
     mark, color = _MARKS[pressure_band(used, window, project, limit=effective_limit(window, cwd))]
-    return _line(label + mark, color)
+    return _line(label + mark + suffix, color)
 
 
 def _error(code: int, message: str) -> dict:

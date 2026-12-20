@@ -28,6 +28,8 @@ def last_goal(source) -> dict | None:
 
 
 def observations(session: str, project: str, state: dict) -> dict:
+    from windvane.codex.accounting import measure
+
     path = (state.get("run") or {}).get("codex_transcript_path", "")
     source = read_rollout(path, session, project)
     calls = (state.get("codex") or {}).get("tools", [])
@@ -35,4 +37,5 @@ def observations(session: str, project: str, state: dict) -> dict:
               and call.get("outcome") == "failure"
               and all(isinstance(call.get(key), str) and call[key] for key in ("turn", "id"))
               and call["turn"] not in source.removed_turns}
-    return {"last_goal": last_goal(source), "recent_tool_failures": len(failed)}
+    return {"last_goal": last_goal(source), "recent_tool_failures": len(failed),
+            "usage": measure(source, session, project)}

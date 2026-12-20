@@ -19,7 +19,7 @@ _DESCRIPTIONS = {
                     "as work continues. The user can type /compact to compact immediately."),
     "memory": "Manage project discoveries, rules, detectors and tracked mistakes. Forget clears the project memory.",
     "log": "Record a mistake and how to avoid it, or a decision and its reasons.",
-    "mine": "Search project sessions, replay file discussions, inspect errors, decisions and runs, or rebuild the index.",
+    "mine": "Search project sessions or rebuild the index. Use run_status for this thread's context, tokens and last reminders, run_report for details.",
     "deps": "Map a symbol or file to its dependencies, or check the impact of changing a file.",
 }
 _FIELDS = {

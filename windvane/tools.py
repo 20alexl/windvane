@@ -842,6 +842,12 @@ def _mine(warm: Warm, op: str, args: dict, raw: dict) -> str:
             state = _hook_attr("load_state")()
         except AttributeError as e:
             raise ToolError(f"windvane.events.common is not available: {e}")
+        from windvane.checkpoints import session_host
+
+        if session_host(sid) == "codex":
+            from windvane.codex.status import run_status
+
+            return run_status(sid, project_path, state)
         s = goal.summary(state)
         if not s:
             return "No goal run in this session. A person types `/goal <condition>`; windvane brackets it from the next stop."

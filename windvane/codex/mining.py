@@ -62,7 +62,10 @@ def messages(rollout: Rollout, session_id: str) -> Iterator[dict]:
         if kind == "compact":
             yield dict(header, type="system", subtype="compact_boundary")
         elif kind == "usage":
-            yield dict(header, type="usage", message={"usage": event["usage"]})
+            from windvane.codex.accounting import sample
+
+            measured = sample(row["payload"], rollout.meta.get("id")) if row["type"] == "token_usage_record" else None
+            yield dict(header, type="usage", message={"usage": event["usage"]}, codex_sample=measured)
         elif kind == "user":
             yield dict(header, type=kind, message={"role": kind, "content": event["text"]})
         elif kind == "assistant":

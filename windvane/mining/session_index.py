@@ -518,12 +518,14 @@ def _index_codex(index: SessionIndex, project: str, sources: dict) -> None:
     if not sources:
         return
 
+    from windvane.codex.accounting import indexed
     from windvane.mining.search import write_codex_previews
     from windvane.mining.sources import snapshot
 
     for sid, source in sources.items():
         old = index.get_session(sid)
-        if old and (old.get("source") != "codex" or old.get("revision") == source.revision):
+        if old and (old.get("source") != "codex" or
+                    ("codex_usage" in old and old.get("revision") == source.revision)):
             continue
         ref = dict(session_id=sid, jsonl_file=source.jsonl_file, revision=source.revision, source="codex")
         rollout = snapshot(ref, project)
@@ -533,9 +535,12 @@ def _index_codex(index: SessionIndex, project: str, sources: dict) -> None:
         meta = SessionMeta(session_id=sid, jsonl_file=source.jsonl_file, git_branch=rollout.meta.get("branch", ""),
                            processed_offset=rollout.offset, file_size_bytes=source.size)
         _summarize(meta, rollout.rows, codex=True)
+        usage = indexed(rollout.rows)
+        if usage is not None:
+            meta.token_usage = {k: usage[k] for k in ("input", "output")}
         write_codex_previews(index._path.parent, ref, rollout.rows)
         index.update_session(meta)
-        index.sessions[sid].update(ref, incomplete=rollout.incomplete, rewound=rollout.rewound)
+        index.sessions[sid].update(ref, incomplete=rollout.incomplete, rewound=rollout.rewound, codex_usage=usage)
         del rollout
 
 

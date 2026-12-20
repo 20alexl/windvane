@@ -410,6 +410,8 @@ def collect(session_id: str, project_dir: str, state: Optional[dict] = None, *, 
         if first and last and first < cut <= last:
             since = cut
     tr = _read_transcript(transcript_path, session_id, since=since)
+    if codex:
+        tr["compactions"] = observed.get("usage", {}).get("compactions", [])
     started = started_state or tr["first_ts"]
     ended = float(state.get("last_session_end") or 0) or time.time()
     if ended < started:
@@ -607,11 +609,15 @@ def render_md(r: dict) -> str:
     lines.append(f"- **Project:** {r['project']}")
     lines.append(f"- **Session:** {r['session_id']}")
     if r.get("codex"):
+        from windvane.codex.accounting import lines as usage_lines
+
         evidence = r["codex"]
         goal = evidence.get("last_goal")
         if goal:
             lines.append(f"- **Last recorded goal** ({goal['status']}, live status unknown) — {goal['objective']}")
         lines.append(f"- **Confirmed tool failures** in recent calls — {evidence['recent_tool_failures']}")
+        lines.extend(usage_lines(evidence.get("usage"), details=True))
+        lines.append("")
     if r.get("goal_text"):
         lines.append(f"- **Goal:** {r['goal_text']} — **{r.get('goal_outcome') or '?'}**")
     lines.append(f"- **Model:** {r.get('model') or '?'} · permission mode: {r.get('permission_mode') or '?'}")
@@ -686,11 +692,14 @@ def render_md(r: dict) -> str:
         for i, c in enumerate(comps, 1):
             res = c.get("restored") or {}
             res_s = f"{res.get('kind', '')} {res.get('task_id', '')}".strip() or "-"
-            size = (
-                f"{_k(c['pre_tokens'])} → {_k(c['post_tokens'])}"
-                if c.get("pre_tokens") is not None
-                else "?"
-            )
+            if r.get("codex"):
+                size = " → ".join(f"{c[k]:,}" if c.get(k) is not None else "?" for k in ("pre_tokens", "post_tokens"))
+            else:
+                size = (
+                    f"{_k(c['pre_tokens'])} → {_k(c['post_tokens'])}"
+                    if c.get("pre_tokens") is not None
+                    else "?"
+                )
             lines.append(f"| {i} | {c.get('at', '')} | {c.get('trigger') or '?'} | {size} | {res_s} |")
     else:
         lines.append("")

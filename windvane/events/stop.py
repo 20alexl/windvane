@@ -457,7 +457,8 @@ def _hook_session_end(project_dir: str) -> None:
                 from windvane.codex.evidence import observations
 
                 observed = observations(c._session_id, project_dir, state)
-                if _rr.substantial(state) or observed["last_goal"] or observed["recent_tool_failures"]:
+                if (_rr.substantial(state) or observed["last_goal"] or observed["recent_tool_failures"]
+                        or observed["usage"]["responses"]):
                     _rr.write_report(c._session_id, session_project(project_dir, state), state, observed=observed)
             elif _rr.substantial(state):
                 _rr.write_report(c._session_id, session_project(project_dir, state), state)

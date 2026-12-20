@@ -153,7 +153,12 @@ def handle(data: dict) -> str:
                 os.environ[key] = value
         if Path.cwd() != start:
             os.chdir(start)
-    return _context(event, buf.getvalue())
+    output = _context(event, buf.getvalue())
+    if output and not data.get("agent_id"):
+        from windvane.codex.status import delivered
+
+        delivered(payload["session_id"], env["CLAUDE_PROJECT_DIR"], output)
+    return output
 
 
 def main() -> None:
