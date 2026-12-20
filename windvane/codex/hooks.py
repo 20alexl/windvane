@@ -131,6 +131,10 @@ def handle(data: dict) -> str:
         model = data.get("model")
         payload["codex_model"] = model if isinstance(model, str) and 0 < len(model) <= 256 else ""
     env = {"CLAUDE_PROJECT_DIR": _repo_root(str(cwd)), "CLAUDE_CODE_SESSION_ID": payload["session_id"]}
+    # A worker already serving this store can still handle the event. Pass
+    # the caller's no-spawn constraint through its existing per-call setting.
+    if os.environ.get("WINDVANE_NO_DAEMON", "").strip():
+        env["WINDVANE_LIVE_MINE"] = "0"
     previous = {k: os.environ.get(k) for k in env}
     start = Path.cwd()
     buf = io.StringIO()

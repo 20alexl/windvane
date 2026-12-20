@@ -59,9 +59,9 @@ The plugin explicitly selects `./codex/hooks.json`. The manual block registers t
 
 | Event | What windvane does |
 |---|---|
-| `SessionStart` | Binds the project and shows rules and an available checkpoint. |
+| `SessionStart` | Binds the project and shows rules, an available checkpoint and verified recent activity. |
 | `UserPromptSubmit` | Records distinct prompts and steers, and supplies relevant reminders. |
-| `PreToolUse` | Checks rules and edit targets. A matching rule can deny an unattended call. |
+| `PreToolUse` | Checks rules and edit targets and offers context for identifiable reads. A matching rule can deny an unattended call. |
 | `PostModelRequest` | Records the latest completed main-thread sample for context reminders. |
 | `PostToolUse` | Records supported tool outcomes, including shell commands, patches and MCP calls. |
 | `Stop` | Records the latest reply, counts the turn once and keeps the project for the next turn. |
@@ -71,6 +71,16 @@ The plugin explicitly selects `./codex/hooks.json`. The manual block registers t
 | `SubagentStart` | Supplies the child with a brief from the parent. |
 
 If you keep project instructions in `AGENTS.md`, you can add a sentence such as “At a step boundary, save a windvane checkpoint with the next step.” This is optional. Setup does not replace project instructions.
+
+## Recent work and file guidance
+
+The start banner can show files from the last session, activity counts, recurring errors, files that repeatedly needed fixes and the last targeted test that passed. It uses cached history and checks the source before showing it. At a workspace root, guidance waits until an edit identifies one project. A missing, changed or archived rollout can leave a gap until the next refresh.
+
+Windvane requests a background refresh at startup and at turn boundaries. The shared `live_mine` interval defaults to 900 seconds, with a minimum of 60 seconds when enabled. A changed rollout can trigger an earlier pass before compaction or at session end. Set `WINDVANE_LIVE_MINE=0` to disable automatic Codex refreshes. Each pass processes up to 12 changed rollouts totalling at most 128 MiB. For a larger file or backlog, ask for `mine` with operation `reindex`.
+
+For a Python patch, the local code index can identify callers and flag imports that appear to be missing. The import check requires a parseable addition or an update with a unique match for each hunk. A move, repeated target or ambiguous change can still receive rule checks. The first explicit read of a local file can show symbols and relevant memories. Windvane also recognizes simple single-file `cat` and `Get-Content` commands. It skips pipelines, wildcards and shell expressions.
+
+When a child starts, it gets the parent's rules and checkpoint. If the parent's session file uniquely links the child to a spawn call, the brief can include past mistakes for files named in that request. Otherwise it stays general.
 
 ## Context reminders
 
@@ -133,7 +143,7 @@ Use absolute paths for `CODEX_HOME` and `WINDVANE_DIR` if you set them. The hook
 - **Store.** Both apps use `~/.windvane` by default. They share project memory, rules, mistakes, indexed history and checkpoints. Each thread has separate recording state. To isolate Codex, set `$env:WINDVANE_DIR = Join-Path $HOME '.windvane-codex'` in PowerShell or `export WINDVANE_DIR="$HOME/.windvane-codex"` in Bash before launching Codex. Start the app from that environment so its hooks and server see the same setting. A separate store starts with its own history. To return to the default, unset the variable in the launching environment and restart.
 - **Checkpoints.** Both apps use the same **20 slots** in each project history and in the global history. Each new entry can displace an older one from either app. A fresh Codex chat shows the latest applicable project checkpoint as a labelled handoff. After compaction the session prefers its own save or draft. If neither is available, another session's entry is identified as such. To pick a handoff, ask for `checkpoint` with operation `list` and restore by task ID or a positive list index. Index zero prefers the current session.
 - **Compaction.** `compact_now` saves the drafted checkpoint. On success it explains Codex's automatic compaction and, when a recent measurement is available, estimates the remaining tokens. Codex decides when to compact as work continues. For immediate compaction, type `/compact`. Windvane never schedules compaction or sends a continuation prompt in Codex.
-- **Recorder.** A shell result without a matching exit code is unknown. Missing or delayed rollout records can leave a draft incomplete. Review the checkpoint before relying on it.
+- **Recorder.** A shell result without a matching exit code is unknown. Windvane can recover a late completion by call ID and record nested calls exposed at a turn boundary. A missing, conflicting or out-of-range record can leave the draft incomplete. Review the checkpoint before relying on it.
 - **History.** Ask for `mine` with operation `reindex`, then `status` and `search` with a distinctive phrase. Codex contributes keyword matches to keyword and hybrid search. Semantic-only queries use the existing Claude vector index. Mining reads local rollouts under `$CODEX_HOME/sessions`, skips archived and review sessions and checks project ownership. Missing history and incomplete forks limit coverage.
 - **Privacy.** Windvane redacts recognized secrets before storing Codex search previews. Its patterns cannot recognize every secret. Original transcripts remain under Codex's control. Archiving does not erase old preview files or memories already saved to the windvane store.
 

@@ -210,9 +210,11 @@ def _last_session_lines(project_dir: str, work_project: str, resume_files: list,
 def _hook_codex_subagent_start(project_dir: str) -> None:
     """Give the child the parent's brief without starting another parent session."""
     from windvane import brief
+    from windvane.codex.children import spawn_files
 
     data = json.loads(_read_stdin_with_timeout(0.5))
-    context = brief.build(project_dir, c._session_id, checkpoint=True, call=data["agent_id"])
+    call, files = spawn_files(project_dir, c._session_id, load_state(), data["agent_id"])
+    context = brief.build(project_dir, c._session_id, files=files, checkpoint=True, call=call, child=True)
     c.emit_context("SubagentStart", brief.render(context))
 
 

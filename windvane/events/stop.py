@@ -176,6 +176,10 @@ def _hook_stop(project_dir: str) -> None:
             data = json.loads(stdin_data)
             last_message = data.get("last_assistant_message", "")
 
+            if c.is_codex():
+                from windvane.events.codex_tools import reconcile
+
+                reconcile(project_dir, data, finish=True)
             state = load_state()
             if c.is_codex():
                 from windvane.codex.turns import new_message
@@ -424,6 +428,10 @@ def _hook_session_end(project_dir: str) -> None:
             reason = data.get("end_reason", data.get("reason", "other"))
 
         # Gather session summary before clearing state
+        if c.is_codex():
+            from windvane.events.codex_tools import reconcile
+
+            reconcile(project_dir, data or {})
         state = load_state()
         files_edited = state.get("files_edited_this_session", [])
 

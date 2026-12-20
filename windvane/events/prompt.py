@@ -252,6 +252,10 @@ def _hook_prompt(project_dir: str) -> None:
             prompt_text = data.get("prompt", "")
 
         # Resolve project from recently edited files (not just cwd)
+        if is_codex() and prompt_text:
+            from windvane.events.codex_tools import reconcile
+
+            reconcile(project_dir, data)
         state = load_state()
         dirty = False
         warning = ""

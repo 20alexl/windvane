@@ -292,7 +292,7 @@ def codex_pressure(state: dict, project_dir: str) -> str:
     """Only the outer Codex handler delivers a warning and saves the latches."""
     from windvane import pressure, stall
 
-    notes = []
+    notes = state.get("codex", {}).pop("late_notes", [])
     try:
         work = session_project(project_dir, state)
         st = stall.stall_state(state)

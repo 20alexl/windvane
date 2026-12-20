@@ -160,20 +160,43 @@ def post_tool(project_dir: str) -> None:
     data = c.read_payload()
     if not data or "outcome" not in data:
         return
+    if not data.get("agent_id"):
+        reconcile(project_dir, data)
+    text = _account(project_dir, data)
+    if text:
+        c.emit_context("PostToolUse", text)
+
+
+def reconcile(project_dir: str, data: dict, *, finish: bool = False) -> None:
+    """A later hook can see completions that were missing at PostToolUse."""
+    try:
+        from windvane.codex.late import completed
+
+        for result in completed(project_dir, c._session_id, c.load_state(), data, finish=finish):
+            _account(project_dir, result, recovered=True)
+    except Exception:
+        pass  # Never lose the current event to a damaged rollout.
+
+
+def _account(project_dir: str, data: dict, *, recovered: bool = False) -> str:
     # A local fallback can overlap another hook process. Serialize the
     # duplicate check and the effects, including the engine's state writes.
     with atomic.locked(c.get_state_file()):
-        history = c.load_state().get("codex", {}).get("tools", [])
+        previous = c.load_state().get("codex", {})
+        history = previous.get("tools", [])
         call, turn = data["tool_use_id"], data["turn_id"]
+        closed = any(seen == turn for seen, _ in previous.get("stop_seen", []))
         outcome = data["outcome"]
         prior = next((r for r in history if r["id"] == call and r["turn"] == turn), None)
         if prior:
-            if prior["outcome"] != "unknown" or outcome == "unknown":
-                return
+            if prior["outcome"] != "unknown" or outcome == "unknown" or prior["tool"] != data["tool_name"]:
+                return ""
             history.remove(prior)
         if not prior:
             _rules(c.session_project(project_dir), data, before=False)
         payload = dict(data)
+        if closed:
+            payload["codex_closed_turn"] = True
         # The adapter already selected the child's own state. Claude's
         # subagent guard is for a child sharing its parent's state.
         payload.pop("agent_id", None)
@@ -214,16 +237,24 @@ def post_tool(project_dir: str) -> None:
                         break
             facts["plan_closed_at"] = plan_completions(data["plan"], facts.get("plan_closed_at", {}), now)
             facts.update(plan=data["plan"], plan_at=now, plan_id=call)
-        if outcome == "success" and data["tool_name"] not in ("Bash", "apply_patch"):
+        if not closed and outcome == "success" and data["tool_name"] not in ("Bash", "apply_patch"):
             from windvane import stall
 
             # Shell and edit handlers already account for their own effects.
             name = data["tool_name"]
             activity = {"collaborationspawn_agent": "Agent", "collaborationwait_agent": "TaskOutput"}
             stall.note_tool(state, activity.get(name, name), data["tool_input"])
-        if not data.get("agent_id"):
+        if recovered:
+            if text:
+                from windvane.privacy import redact
+
+                notes = facts.setdefault("late_notes", [])
+                notes.append(redact(text)[:800])
+                del notes[:-3]
+            text = ""
+        elif not data.get("agent_id"):
             warning = c.codex_pressure(state, project_dir)
             if warning:
                 text = f"{text}\n{warning}" if text else warning
         c.save_state(state)
-    c.emit_context("PostToolUse", text)
+    return text

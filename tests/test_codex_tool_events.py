@@ -49,8 +49,8 @@ def _tool(project, name, args, *, call="exec-1", pre=False, response="", **field
     return block
 
 
-def _completed(project, kind, call="exec-1", **fields):
-    item = {"type": kind, "id": call, **fields}
+def _completed(project, item_type, call="exec-1", **fields):
+    item = {"type": item_type, "id": call, **fields}
     row = {"type": "event_msg", "payload": {"type": "item_completed", "turn_id": "turn", "item": item}}
     with (project / "rollout.jsonl").open("ab") as stream:
         stream.write((json.dumps(row) + "\n").encode())
@@ -315,3 +315,158 @@ def test_ambiguous_patches_supply_no_import_or_body_to_the_daemon(project):
     sent = tool_payload("PreToolUse", data)
     assert len(sent["targets"]) == 4 and not sent.get("imports")
     assert "import " not in json.dumps(sent)
+
+
+def _rollout(project, *rows, owner="root"):
+    header = {"type": "session_meta", "payload": {"id": owner, "cwd": str(project)}}
+    (project / "rollout.jsonl").write_bytes(b"".join(json.dumps(r).encode() + b"\n" for r in (header, *rows)))
+
+
+def _event(project, name, turn="turn", **fields):
+    return hooks.handle(dict(hook_event_name=name, session_id="root", turn_id=turn, cwd=str(project),
+                             transcript_path=str(project / "rollout.jsonl"), **fields))
+
+
+def test_child_files_follow_only_a_unique_parent_spawn_and_log_the_brief_channel(project, monkeypatch):
+    _seed(project)
+    (project / "one.py").touch()
+    (project / "two.py").touch()
+    rows = []
+    for call, file in (("first", "one.py"), ("second", "two.py")):
+        rows.append(dict(type="response_item", payload=dict(type="function_call", namespace="collaboration",
+                         name="spawn_agent", call_id=call, arguments=json.dumps({"message": f"Review {file}."}))))
+    _rollout(project, *rows)
+    _completed(project, "SubAgentActivity", "first", kind="started", agent_thread_id="child")
+    _completed(project, "SubAgentActivity", "second", kind="started", agent_thread_id="other")
+    _event(project, "UserPromptSubmit", prompt="Check both files")
+    shown = []
+    monkeypatch.setattr("windvane.shown.log", lambda channel, entries, **kw: shown.append((channel, kw["call"])))
+    child = _event(project, "SubagentStart", "new", agent_id="child")
+    assert "dropped a column" in child and "missed a row" not in child
+    assert shown[-1] == ("brief", "first")
+    _completed(project, "SubAgentActivity", "second", kind="started", agent_thread_id="child")
+    generic = _event(project, "SubagentStart", "new", agent_id="child")
+    assert "Review the schema" in generic and "dropped a column" not in generic and "missed a row" not in generic
+    assert shown[-1] == ("brief", "child")
+    _rollout(project, *rows, owner="another")
+    _completed(project, "SubAgentActivity", "first", kind="started", agent_thread_id="child")
+    assert "dropped a column" not in _event(project, "SubagentStart", "new", agent_id="child")
+
+
+def _known_error(project):
+    ring = checkpoints.register_project_ring(str(project))
+    entry = dict(id="m", category="mistake", relevance=9,
+                 content="MISTAKE: TypeError: expected integer for widget count - Fix: convert the count")
+    (ring / "memory.json").write_bytes(json.dumps({"entries": [entry]}).encode())
+
+
+@pytest.mark.parametrize("name,args,response", [
+    ("mcp__fixture__count", {}, {"isError": True, "content": [{"type": "text", "text":
+        "TypeError: expected integer for widget count\nprivate body"}]}),
+    ("apply_patch", PATCH, "Exit code: 1\nOutput:\nTypeError: expected integer for widget count\n+private body"),
+    ("collaborationspawn_agent", {"message": "private body"},
+     '{"error":{"message":"TypeError: expected integer for widget count"}}'),
+])
+def test_non_shell_failures_can_match_a_known_fix_without_replaying_private_text(project, name, args, response):
+    _known_error(project)
+    text = _tool(project, name, args, response=response)
+    assert "convert the count" in str(text)
+    assert "private body" not in str(text) + str(_state())
+    assert not _tool(project, name, args, response=response)
+
+
+def test_late_and_nested_results_reach_the_recorder_once_even_without_a_hook_retry(project):
+    _rollout(project)
+    args = {"command": "python -m pytest tests/test_widget.py"}
+    _tool(project, "Bash", args, call="inner")
+    assert _state()["codex"]["tools"][-1]["outcome"] == "unknown"
+    _completed(project, "CommandExecution", "inner", command=["sh", "-c", args["command"]],
+               status="failed", exit_code=1, aggregated_output="test failed")
+    _completed(project, "CommandExecution", "nested", command=["sh", "-c", "echo result"],
+               status="completed", exit_code=0)
+    _completed(project, "CommandExecution", "unknown", command=["sh", "-c", args["command"]],
+               status="completed", exit_code=None)
+    for _ in range(2):
+        _event(project, "Stop")
+    state = _state()
+    receipts = {r["id"]: r["outcome"] for r in state["codex"]["tools"]}
+    assert receipts["inner"] == "failure" and receipts["nested"] == "success"
+    assert receipts.get("unknown", "unknown") == "unknown"
+    assert state["test_runs_this_session"] == 1 and state["last_test_passed"] is False
+    assert "FAIL Test tracked" in _event(project, "UserPromptSubmit", "next", prompt="Continue")
+    assert "FAIL Test tracked" not in _event(project, "UserPromptSubmit", "again", prompt="Next")
+    _tool(project, "Bash", args, call="inner")
+    assert _state()["test_runs_this_session"] == 1
+
+
+def test_late_mcp_failure_after_stop_supplies_one_fix_on_the_next_prompt(project):
+    _known_error(project)
+    _rollout(project)
+    _tool(project, "mcp__fixture__count", {}, call="inner")
+    _event(project, "Stop")
+    _completed(project, "McpToolCall", "inner", server="fixture", tool="count", status="failed",
+               error={"message": "TypeError: expected integer for widget count"})
+    assert "convert the count" in _event(project, "UserPromptSubmit", "next", prompt="Continue")
+    assert _state()["codex"]["tools"][-1]["outcome"] == "failure"
+    assert "convert the count" not in _event(project, "UserPromptSubmit", "again", prompt="Next")
+
+
+@pytest.mark.parametrize("bad", ["thread", "turn", "duplicate", "reverted", "type"])
+def test_late_ambiguous_or_unbound_record_cannot_turn_unknown_into_pass(project, bad):
+    _rollout(project, dict(type="event_msg", payload=dict(type="task_started", turn_id="turn")),
+             owner="other" if bad == "thread" else "root")
+    _tool(project, "Bash", {"command": "python -m pytest tests/test_widget.py"})
+    item = dict(type="CommandExecution", id="exec-1", status="completed", exit_code=0,
+                command=["python", "-m", "pytest", "tests/test_widget.py"])
+    if bad == "type":
+        item["type"] = "FileChange"
+    record = dict(type="event_msg", payload=dict(type="item_completed", item=item,
+                  turn_id="other" if bad == "turn" else "turn"))
+    with (project / "rollout.jsonl").open("ab") as stream:
+        stream.write(json.dumps(record).encode() + b"\n")
+        if bad == "reverted":
+            stream.write(b'{"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":1}}\n')
+    if bad == "duplicate":
+        _completed(project, "CommandExecution", status="failed", exit_code=1)
+    _event(project, "Stop")
+    assert _state()["codex"]["tools"][0]["outcome"] == "unknown"
+    assert not _state().get("test_runs_this_session")
+
+
+def test_late_success_after_stop_does_not_count_in_the_next_stall_turn(project):
+    _rollout(project)
+    _tool(project, "Bash", {"command": "python -m pytest tests/test_widget.py"})
+    _event(project, "Stop")
+    _completed(project, "CommandExecution", command=["sh", "-c", "python -m pytest tests/test_widget.py"],
+               status="completed", exit_code=0, aggregated_output="1 passed")
+    _event(project, "UserPromptSubmit", "next", prompt="Continue")
+    state = _state()
+    assert state["last_test_passed"] is True
+    assert state["stall"]["turn"]["tools"] == 0
+
+
+@pytest.mark.parametrize("bad", ["turn", "thread", "rollback"])
+def test_hook_retry_respects_the_same_turn_and_thread_boundaries(project, bad):
+    _rollout(project)
+    args = {"command": "python -m pytest tests/test_widget.py"}
+    _tool(project, "Bash", args)
+    item = dict(type="CommandExecution", id="exec-1", status="completed", exit_code=0)
+    record = dict(type="event_msg", payload=dict(type="item_completed", item=item,
+                  thread_id="other" if bad == "thread" else "root", turn_id="other" if bad == "turn" else "turn"))
+    with (project / "rollout.jsonl").open("ab") as stream:
+        stream.write(json.dumps(record).encode() + b"\n")
+        if bad == "rollback":
+            stream.write(b'{"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":1}}\n')
+    _tool(project, "Bash", args)
+    assert _state()["codex"]["tools"][0]["outcome"] == "unknown"
+    assert not _state().get("test_runs_this_session")
+
+
+def test_disabled_background_work_is_explicit_even_for_an_already_warm_daemon(project, monkeypatch):
+    import os
+
+    seen = []
+    monkeypatch.setenv("WINDVANE_LIVE_MINE", "100")
+    monkeypatch.setattr(hooks.daemon_client, "dispatch", lambda *_: seen.append(os.environ["WINDVANE_LIVE_MINE"]))
+    _event(project, "Stop")
+    assert seen == ["0"] and os.environ["WINDVANE_LIVE_MINE"] == "100"

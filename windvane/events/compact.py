@@ -84,6 +84,10 @@ def _hook_pre_compact(project_dir: str) -> None:
             data = json.loads(stdin_data)
             trigger = data.get("trigger", "auto")
 
+        if c.is_codex():
+            from windvane.events.codex_tools import reconcile
+
+            reconcile(project_dir, data, finish=True)
         state = load_state()
         prior_mark = (state.get("pressure") or {}).get("edits_at_manual_checkpoint")
 
