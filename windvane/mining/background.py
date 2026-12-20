@@ -514,6 +514,14 @@ def _run_mining(project_path: str, mode: str, windvane_storage_dir: str):
         # Phase 3: Generate embeddings (incremental -- watermarks mean only
         # the new transcript tail embeds, so it is cheap to refresh every
         # session end and every live tick)
+        if mode == "codex" and batch.sessions:
+            from windvane.codex import vectors
+
+            _phase_status("embedding")
+            try:
+                vectors.build(batch._path.parent, project_path, batch)
+            except Exception as e:
+                phase_errors["embedding"] = str(e)[:200]
         if mode in ("post_session", "embed", "bootstrap", "full", "live"):
             _phase_status("embedding")
             try:

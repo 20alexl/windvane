@@ -5,7 +5,7 @@
       "command": "python",
       "args": ["-m", "windvane.codex.mcp"],
       "cwd": ".",
-      "env_vars": ["WINDVANE_DIR", "CODEX_HOME"]
+      "env_vars": ["WINDVANE_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "WINDVANE_SEMANTIC"]
     }
   }
 }

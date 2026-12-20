@@ -28,6 +28,13 @@ def test_portable_local_marketplace_is_a_clean_snapshot(tmp_path):
     manifest = json.loads((plugin / ".codex-plugin/plugin.json").read_bytes())
     assert manifest["name"] == "windvane" and manifest["version"] == __version__
     assert manifest["hooks"] == "./codex/hooks.json"
+    reference = plugin / manifest["skills"] / "reference" / "SKILL.md"
+    instructions = reference.read_text(encoding="utf-8")
+    assert instructions.startswith("---\nname: reference\n")
+    for action in ("remember", "list_rules", "seed --project", "--strict", "run_status", "run_report",
+                   "windvane.export", "windvane.migrate --import --dry-run", "semantic.available()", "reindex"):
+        assert action in instructions
+    assert not (plugin / "AGENTS.md").exists()
     assert (plugin / manifest["hooks"]).read_bytes() == (ROOT / "codex/hooks.json").read_bytes()
     assert manifest["mcpServers"] == "./codex/mcp.json"
     servers = json.loads((plugin / manifest["mcpServers"]).read_bytes())["mcpServers"]
@@ -36,7 +43,7 @@ def test_portable_local_marketplace_is_a_clean_snapshot(tmp_path):
     executable = "python" if os.name == "nt" else "python3"
     assert server["type"] == "stdio" and server["command"] == executable
     assert server["args"] == ["-m", "windvane.codex.mcp"] and server["cwd"] == "."
-    assert set(server["env_vars"]) == {"WINDVANE_DIR", "CODEX_HOME"}
+    assert set(server["env_vars"]) == {"WINDVANE_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "WINDVANE_SEMANTIC"}
     assert {p.name for p in plugin.iterdir()} == {".codex-plugin", "codex", "windvane", "LICENSE"}
     assert all(p.suffix == ".py" for p in (plugin / "windvane").rglob("*") if p.is_file())
 

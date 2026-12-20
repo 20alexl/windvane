@@ -60,6 +60,8 @@ _FIELDS = {
         "alternatives": _list("Other options considered."),
     },
     "mine": {
+        "method": {"type": "string", "enum": ["keyword", "hybrid", "semantic"],
+                   "description": "Search method. Semantic matching needs the optional local tier."},
         "mode": {"type": "string", "enum": ["bootstrap", "incremental"], "description": "How to reindex."},
         "query": _text("Terms for search or decisions."),
         "file_path": _FILE,

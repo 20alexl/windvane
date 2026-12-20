@@ -39,7 +39,8 @@ def build(destination: Path) -> None:
     manifest["version"] = __version__
     _write(plugin / ".codex-plugin/plugin.json", manifest)
     _write(plugin / manifest["mcpServers"], {"mcpServers": {"windvane": _server()}})
-    for source in [ROOT / "LICENSE", ROOT / manifest["hooks"], *(ROOT / "windvane").rglob("*.py")]:
+    reference = ROOT / manifest["skills"] / "reference" / "SKILL.md"
+    for source in [ROOT / "LICENSE", ROOT / manifest["hooks"], reference, *(ROOT / "windvane").rglob("*.py")]:
         if source.resolve() != source:
             raise ValueError(f"Unexpected link in package: {source.name}")
         target = plugin / source.relative_to(ROOT)

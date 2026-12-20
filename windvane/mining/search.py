@@ -333,6 +333,7 @@ class LoadedIndex:
     spans: list  # (shard_key, start, end) in file order; one ("", 0, n) for v1
     postings: dict  # word -> array of chunk positions, ascending
     codex: dict  # per-session metadata for source validation and context expansion
+    codex_directory: Optional[Path] = None
 
     def current_results(self, results: list[SearchResult]) -> list[SearchResult]:
         """A rollout can be replaced before the next index update. Check
@@ -417,8 +418,8 @@ def _load_index(idx_path: Path, session_path: Optional[Path], project_path: str)
             chunks.append(c)
             locs.append((shard_key, row))
         spans.append((shard_key, start, len(chunks)))
-    # Keyword-only rows come last. They share the word counts and ranking
-    # with embedded rows, but never contribute a location to a vector gather.
+    # Codex previews come last. Their replaceable vectors use a separate
+    # file per rollout and never contribute locations to a Claude shard.
     codex = {}
     if session_path:
         start = len(chunks)
@@ -445,6 +446,7 @@ def _load_index(idx_path: Path, session_path: Optional[Path], project_path: str)
         spans=spans,
         postings=postings,
         codex=codex,
+        codex_directory=session_path.parent if session_path else None,
     )
     if not hit and len(_INDEX_CACHE) >= _INDEX_CACHE_MAX:
         _INDEX_CACHE.pop(next(iter(_INDEX_CACHE)))
@@ -833,6 +835,17 @@ def build_session_embeddings(
     index,  # SessionIndex
     windvane_storage_dir: Optional[str] = None,
 ) -> int:
+    extra = 0
+    if any(meta.get("source") == "codex" for meta in index.sessions.values()):
+        from windvane.codex import vectors
+
+        extra = vectors.build(index._path.parent, project_path, index)
+        if all(meta.get("source") == "codex" for meta in index.sessions.values()):
+            return extra
+    return extra + _build_claude_embeddings(project_path, index, windvane_storage_dir)
+
+
+def _build_claude_embeddings(project_path: str, index, windvane_storage_dir: Optional[str]) -> int:
     """
     Build/update conversation chunk embeddings for search.
 
@@ -910,8 +923,7 @@ def build_session_embeddings(
     pending_progress: dict[str, tuple[dict, str]] = {}
 
     for session_id, session_meta in index.sessions.items():
-        # Reverts can remove arbitrary Codex messages. Keep those chunks in
-        # the keyword cache, outside the append-only vector shards.
+        # Reverts can remove arbitrary Codex messages. Their vectors are separate.
         if session_meta.get("source") == "codex":
             continue
         expected_main = int(session_meta.get("user_message_count", 0)) + int(
@@ -1229,6 +1241,7 @@ def search_sessions(
     from windvane.semantic.config import LEGACY_SIGNATURE, embed_signature
 
     _index_model = loaded.model or LEGACY_SIGNATURE
+    query_emb = []
     if chunk_locs and method in ("semantic", "hybrid") and _index_model == embed_signature():
         try:
             from windvane.daemon import embed_via_server
@@ -1274,6 +1287,11 @@ def search_sessions(
                         semantic_scores[:len(rows)] = sims.tolist()
         except Exception:
             pass
+
+    if loaded.codex and method in ("semantic", "hybrid"):
+        from windvane.codex import vectors
+
+        vectors.score(loaded, chunks, project_path, query, semantic_scores, query_emb)
 
     # Combine scores
     results = []

@@ -185,7 +185,7 @@ def test_registration_and_manual_fallback_use_the_same_events(project):
     manual = proc.stdout.decode("utf-8")
     assert manual.count("[mcp_servers.windvane]") == 1
     assert 'args = ["-m", "windvane.codex.mcp"]' in manual
-    assert 'env_vars = ["WINDVANE_DIR", "CODEX_HOME"]' in manual
+    assert 'env_vars = ["WINDVANE_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "WINDVANE_SEMANTIC"]' in manual
     assert "PLUGIN_ROOT" not in manual
     assert re.findall(r"^\[\[hooks\.(\w+)\]\]$", manual, re.M) == list(hooks)
     assert re.findall(r"^\[\[hooks\.(\w+)\.hooks\]\]$", manual, re.M) == list(hooks)

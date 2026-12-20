@@ -89,6 +89,20 @@ In both clients, a run report can show the last goal update recorded in the curr
 
 Reports count confirmed failures among the last 100 tool calls. A model request can fail and retry. Even a failed turn can leave a completion record. Windvane cannot reliably identify final model failures from these hooks. Approval reminders carry no command text and never answer the approval prompt. Without a request ID, windvane sends at most one reminder per turn.
 
+## Status and reports
+
+In the desktop app or terminal, ask “Show windvane status for this thread.” The `mine` tool's `run_status` operation shows the estimated context fill, checkpoint age, recent reminders and observed response tokens. Use `run_report` to write the Markdown and JSON reports. The separate `status` operation describes the miner.
+
+The context reading measures the current window. Usage adds the input and output tokens reported for distinct responses on the retained branch. Cached input and reasoning are already included. The table numbers observed turns in order. Compaction sizes use the preceding response size and the host's first post-compaction estimate when available. A question mark means the corresponding size was unavailable. Estimates do not count as new responses.
+
+The session sample covers the last 4 MiB of the session file. The project sample adds current Codex peers from the 100 most recent entries in that project's index, skipping the active session, archived files and changed revisions. Reindex to include older entries that have no measured counts. Missing response IDs, incomplete forks and child work can leave gaps. These samples cannot establish the provider's billable total or a dollar price.
+
+## Text actions and optional search
+
+The plugin bundles `$windvane:reference`. Try “Remember that we use the staging dataset”, “List the rules”, “Enable strict rules here”, “Show status”, “Export this project”, “Preview the legacy import” or “Check semantic setup”. The reference uses the six tools and existing commands. Manual installations can use [the same instructions](../codex/skills/reference/SKILL.md). Import reads a legacy store. It does not round-trip the Markdown export.
+
+For history, use `mine` with `operation="search"`. Choose `method="keyword"`, `"hybrid"` (the default) or `"semantic"`. Semantic matching requires the optional dependencies and an explicit opt-in through the shared semantic setting or `WINDVANE_SEMANTIC=1`. It may download model weights when first enabled. Ask for `reindex` after enabling the tier. Windvane generates local vectors from redacted Codex previews and checks the model, file revision and project before using them. A rollback or archive invalidates older matches. With the tier off, hybrid search still uses words. Set `WINDVANE_SEMANTIC=0` to disable it.
+
 ## Context reminders
 
 Windvane compares tokens from the latest completed response with the window reported for that model and turn. A cached input token counts once. The session's cumulative billable total never sets a mark. If the counts conflict, the window is missing or the response is over five minutes old, windvane waits for another measurement.
@@ -133,7 +147,7 @@ env_vars = ["WINDVANE_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "WINDVANE_EARLY_C
 status_line_provider = { server = "windvane-status", tool = "meter" }
 ```
 
-Restart the terminal and check `/statusline`. The meter displays the host's latest snapshot. For example, 40,000 of 95,000 tokens displays as 42.1%. The built-in percentage can differ because it discounts a baseline. Immediately after compaction the snapshot can be an estimate. A missing or invalid reading shows `context unknown`. The desktop app can receive the same context reminders. This footer is for the terminal.
+Restart the terminal and check `/statusline`. The meter displays the host's latest snapshot. For example, 40,000 of 95,000 tokens displays as 42.1%. The built-in percentage can differ because it discounts a baseline. Immediately after compaction the snapshot can be an estimate. A missing or invalid reading shows `context unknown`. When the thread and project match, the meter can also show checkpoint age and the kinds of reminders windvane last returned. The desktop app can receive the same context reminders. This footer is for the terminal.
 
 To remove the meter, restore your previous provider selection or remove the setting, remove the `windvane-status` server section and restart the terminal.
 
@@ -151,7 +165,9 @@ Use absolute paths for `CODEX_HOME` and `WINDVANE_DIR` if you set them. The hook
 - **Checkpoints.** Both apps use the same **20 slots** in each project history and in the global history. Each new entry can displace an older one from either app. A fresh Codex chat shows the latest applicable project checkpoint as a labelled handoff. After compaction the session prefers its own save or draft. If neither is available, another session's entry is identified as such. To pick a handoff, ask for `checkpoint` with operation `list` and restore by task ID or a positive list index. Index zero prefers the current session.
 - **Compaction.** `compact_now` saves the drafted checkpoint. On success it explains Codex's automatic compaction and, when a recent measurement is available, estimates the remaining tokens. Codex decides when to compact as work continues. For immediate compaction, type `/compact`. Windvane never schedules compaction or sends a continuation prompt in Codex.
 - **Recorder.** A shell result without a matching exit code is unknown. Windvane can recover a late completion by call ID and record nested calls exposed at a turn boundary. A missing, conflicting or out-of-range record can leave the draft incomplete. Review the checkpoint before relying on it.
-- **History.** Ask for `mine` with operation `reindex`, then `status` and `search` with a distinctive phrase. Codex contributes keyword matches to keyword and hybrid search. Semantic-only queries use the existing Claude vector index. Mining reads local rollouts under `$CODEX_HOME/sessions`, skips archived and review sessions and checks project ownership. Missing history and incomplete forks limit coverage.
+- **History.** Ask for `mine` with operation `reindex`, then `status` and `search` with a distinctive phrase. Mining reads local rollouts under `$CODEX_HOME/sessions`, skips archived and review sessions and checks project ownership. Missing history and incomplete forks limit coverage.
+- **Host limits.** Both clients control compaction and how much context a hook can deliver. Sending a manual compact request from a second client can interrupt work or lose input. An experimental fresh context can drop earlier dialogue without producing a summary. Windvane uses neither shortcut. A native compaction can continue a running turn. Once the turn ends, restoration waits for the next turn. The desktop app's private server may be unreachable from a separate client.
+- **Tool output.** Windvane redacts and bounds its own replies. It cannot replace other tools' raw output before Codex records it. Neither client supplies the Claude Code plugin's interactive pane or selection capture.
 - **Privacy.** Windvane redacts recognized secrets before storing Codex search previews. Its patterns cannot recognize every secret. Original transcripts remain under Codex's control. Archiving does not erase old preview files or memories already saved to the windvane store.
 
 ## Remove
