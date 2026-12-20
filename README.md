@@ -4,19 +4,19 @@
 
 **The babysitter for long Claude Code sessions.** windvane watches the context window, steers the session through compaction and keeps the model on task, so a long run carries on without a hand on it.
 
-Without it, keeping a long session on track is a watch: the context fill, the moment to ask for a checkpoint, the moment to compact, whether the work was picked back up, whether the model is still doing what you asked. windvane keeps that watch.
+Without it, a long session needs watching: how full the context is, when to save, when to compact, whether the next step survives the summary, whether the work picks back up and whether the model is still doing what you asked. windvane keeps that watch. In an interactive Claude Code session:
 
-- **It watches the context.** The fill is read on a timer. The model hears about it at an early mark, a heads-up and a last call, so it saves and compacts at the end of a step instead of mid-edit.
-- **It compacts at the right point and resumes the work.** A recorder drafts the checkpoint from what the session already did. `compact_now` banks it and compacts at the turn boundary. The rules and the checkpoint ride inside the compacted conversation, and if Claude Code does not pick the work back up by itself, one prompt of windvane's resumes it.
-- **It keeps the model on task.** The project rules arrive at every session start and with every subagent. A rule with a detector is checked before a matching command runs. Past mistakes for a file show before it is edited. In an unattended run, turns that make no progress earn strikes, and enough strikes halt the run instead of letting it spin.
-- **It guards the door.** Long tool results are trimmed and recognised secrets are redacted before they reach the context.
-- **It shows where the session stands.** A status segment, a band, the `/windvane` pane and a token ledger.
+- **It watches the context.** The fill is read every ten seconds. A heads-up and a last call tell Claude to save and compact at the end of a step instead of mid-edit. You can set an earlier warning too.
+- **It compacts at the right point and resumes the work.** A recorder drafts the checkpoint from what the session already did. `compact_now` banks it and compacts at the turn boundary. Claude gets the rules and the checkpoint back after the compaction, and if neither Claude nor you continue within five seconds, one prompt of windvane's resumes the work.
+- **It keeps the model on task.** Key project rules arrive at every session start and with every subagent. A rule with a detector is checked before a matching command runs. Past mistakes for a file show before it is edited. In an unattended run, turns that make no progress earn strikes, and enough strikes halt the run, leaving only the tools that save and report.
+- **It guards the door.** Long tool results are trimmed, and recognised secrets in them are redacted, before they reach the context.
+- **It shows where the session stands.** A status segment, a band above the prompt with the fill and the checkpoint's age, the `/windvane` pane and a token ledger.
 
 The principle: never ask the model to write what the machine can record.
 
 ![Claude Code saving a checkpoint and resuming after compaction](demo/windvane.gif)
 
-windvane also runs in **Codex**. Both apps share the same local store, so a new session in either one can pick up the other's checkpoint, and each session gets its own back after a compaction.
+windvane also runs in **Codex**. Both apps share the same local store, so a new session in either one can pick up the other's checkpoint, and after a compaction each session gets its own back first.
 
 ## Install
 
@@ -50,7 +50,7 @@ Review windvane's commands in `/hooks`, trust the ones you accept and start a ne
 </td></tr>
 </table>
 
-**Try a handoff.** After a few edits, ask "Save a checkpoint and tell me its task ID." Open a new chat in the same project, in either client, and ask "Restore that checkpoint by ID. What did we verify, and what's next?"
+**Try a handoff.** After a few edits, ask "Save a checkpoint and tell me its task ID." Open a new chat in the same project, in either client, and ask "Restore checkpoint <task ID>. What did we verify, and what's next?" with the ID it gave you.
 
 ## What happens automatically
 
