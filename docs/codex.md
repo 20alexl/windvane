@@ -18,8 +18,8 @@ Once the marketplace is available on the public branch, the no-clone form is `co
 
 1. Run `codex plugin list --marketplace windvane --json`. Look for `windvane@windvane` and check that it is enabled.
 2. Start Codex in a project. Open `/hooks` in the CLI. Review the commands, Python executable and plugin paths before trusting them. Review changed commands again after an update.
-3. Start a **new chat** so the trusted start hook can bind the thread. Ask “Which windvane rules did you receive at startup? Then call windvane memory with operation list_rules.” An empty project can have no custom rules.
-4. Ask “Save a windvane checkpoint with the handoff summary ‘Continue the parser review’ and tell me its task ID.” This writes to the shared history. After a successful save, type `/compact` yourself. Ask which checkpoint returned and compare its task ID. To fetch that exact entry, ask for `checkpoint` with operation `restore` and the saved `task_id`.
+3. Start a **new chat** so the trusted start hook can bind the thread. Ask "Which windvane rules did you receive at startup? Then call windvane memory with operation list_rules." An empty project can have no custom rules.
+4. Ask "Save a windvane checkpoint with the handoff summary ‘Continue the parser review' and tell me its task ID." This writes to the shared history. After a successful save, type `/compact` yourself. Ask which checkpoint returned and compare its task ID. To fetch that exact entry, ask for `checkpoint` with operation `restore` and the saved `task_id`.
 
 The six tools are `checkpoint`, `compact_now`, `memory`, `log`, `mine` and `deps`. If the tools appear but the start banner is missing, check hook trust and start another chat before saving. The registered server needs an absolute `project_path` until the hooks bind the project to the thread.
 
@@ -87,7 +87,7 @@ The plugin explicitly selects `./codex/hooks.json`. The manual block registers t
 | `PostCompact` | Resets context pressure tracking. |
 | `SubagentStart` | Supplies the child with a brief from the parent. |
 
-If you keep project instructions in `AGENTS.md`, you can add a sentence such as “At a step boundary, save a windvane checkpoint with the next step.” This is optional. Setup does not replace project instructions.
+If you keep project instructions in `AGENTS.md`, you can add a sentence such as "At a step boundary, save a windvane checkpoint with the next step." This is optional. Setup does not replace project instructions.
 
 ## Recent work and file guidance
 
@@ -101,13 +101,13 @@ When a child starts, it gets the parent's rules and checkpoint. If the parent's 
 
 ## Goals and failures
 
-In both clients, a run report can show the last goal update recorded in the current session file. Clearing a goal can leave the previous update in that file. A revert can replace the file. Even an “active” entry describes a past observation. It never enables autonomy, starts a turn counter or causes a halt.
+In both clients, a run report can show the last goal update recorded in the current session file. Clearing a goal can leave the previous update in that file. A revert can replace the file. Even an "active" entry describes a past observation. It never enables autonomy, starts a turn counter or causes a halt.
 
 Reports count confirmed failures among the last 100 tool calls. A model request can fail and retry. Even a failed turn can leave a completion record. Windvane cannot reliably identify final model failures from these hooks. Approval reminders carry no command text and never answer the approval prompt. Without a request ID, windvane sends at most one reminder per turn.
 
 ## Status and reports
 
-In the desktop app or terminal, ask “Show windvane status for this thread.” The `mine` tool's `run_status` operation shows the estimated context fill, checkpoint age, recent reminders and observed response tokens. Use `run_report` to write the Markdown and JSON reports. The separate `status` operation describes the miner.
+In the desktop app or terminal, ask "Show windvane status for this thread." The `mine` tool's `run_status` operation shows the estimated context fill, checkpoint age, recent reminders and observed response tokens. Use `run_report` to write the Markdown and JSON reports. The separate `status` operation describes the miner.
 
 The context reading measures the current window. Usage adds the input and output tokens reported for distinct responses on the retained branch. Cached input and reasoning are already included. The table numbers observed turns in order. Compaction sizes use the preceding response size and the host's first post-compaction estimate when available. A question mark means the corresponding size was unavailable. Estimates do not count as new responses.
 
@@ -115,7 +115,7 @@ The session sample covers the last 4 MiB of the session file. The project sample
 
 ## Text actions and optional search
 
-The plugin bundles `$windvane:reference`. Try “Remember that we use the staging dataset”, “List the rules”, “Enable strict rules here”, “Show status”, “Export this project”, “Preview the legacy import” or “Check semantic setup”. The reference uses the six tools and existing commands. Manual installations can use [the same instructions](../codex/skills/reference/SKILL.md). Import reads a legacy store. It does not round-trip the Markdown export.
+The plugin bundles `$windvane:reference`. Try "Remember that we use the staging dataset", "List the rules", "Enable strict rules here", "Show status", "Export this project", "Preview the legacy import" or "Check semantic setup". The reference uses the six tools and existing commands. Manual installations can use [the same instructions](../codex/skills/reference/SKILL.md). Import reads a legacy store. It does not round-trip the Markdown export.
 
 For history, use `mine` with `operation="search"`. Choose `method="keyword"`, `"hybrid"` (the default) or `"semantic"`. Semantic matching requires the optional dependencies and an explicit opt-in through the shared semantic setting or `WINDVANE_SEMANTIC=1`. It may download model weights when first enabled. Ask for `reindex` after enabling the tier. Windvane generates local vectors from redacted Codex previews and checks the model, file revision and project before using them. A rollback or archive invalidates older matches. With the tier off, hybrid search still uses words. Set `WINDVANE_SEMANTIC=0` to disable it.
 

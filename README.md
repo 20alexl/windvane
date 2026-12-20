@@ -8,6 +8,8 @@ windvane records the files you change, the tests you run and the steps still ope
 
 Use either client or switch between them. Both read the same local store. Each session keeps its own place.
 
+The principle: never ask the model to write what the machine can record.
+
 ## Install
 
 You need Git, Python 3.10 or later and a client with plugin support. Clone once, then run the commands for the clients you use.
@@ -35,23 +37,24 @@ codex plugin marketplace add ./windvane
 codex plugin add windvane@windvane
 ```
 
-Review windvane’s commands in `/hooks`, trust the ones you accept and start a new chat. [Setup and verification](docs/codex.md)
+Review windvane's commands in `/hooks`, trust the ones you accept and start a new chat. [Setup and verification](docs/codex.md)
 
 </td></tr>
 </table>
 
-**Try a handoff.** After a few edits, ask “Save a checkpoint and tell me its task ID.” Open a new chat in the same project, in either client, and ask “Restore that checkpoint by ID. What did we verify, and what’s next?”
+**Try a handoff.** After a few edits, ask "Save a checkpoint and tell me its task ID." Open a new chat in the same project, in either client, and ask "Restore that checkpoint by ID. What did we verify, and what's next?"
 
 ## What happens automatically
 
-- **At startup**, windvane brings in project rules and the latest relevant checkpoint. A new session can pick up the other client’s work. After compaction, the current session’s own checkpoint takes priority.
+- **At startup**, windvane brings in project rules and the latest relevant checkpoint. A new session can pick up the other client's work. After compaction, the current session's own checkpoint takes priority.
 - **Before an edit**, it surfaces mistakes and fixes associated with the file. A matching project rule can warn before a tool runs.
-- **As you work**, it updates the checkpoint draft and tracks test results. If a command’s outcome is unknown, windvane leaves it unknown.
+- **As you work**, it updates the checkpoint draft and tracks test results. If a command's outcome is unknown, windvane leaves it unknown.
 - **As context fills**, it reminds the assistant to save at a step boundary. The two clients handle compaction differently.
+- **In Claude Code, also:** each subagent starts with the project rules and the past mistakes for the files its prompt names. Long tool results are trimmed and recognised secrets redacted. A status segment, a band and the `/windvane` pane show the fill and the checkpoint.
 
 | Claude Code | Codex |
 |---|---|
-| In an interactive session, `compact_now` saves the draft and requests compaction at turn end. windvane can resume the work if Claude Code doesn’t. | `compact_now` saves the draft. Codex compacts at its configured limit. For an immediate native summary, type `/compact` after the save. |
+| In an interactive session, `compact_now` saves the draft and requests compaction at turn end. windvane can resume the work if Claude Code doesn't. | `compact_now` saves the draft. Codex compacts at its configured limit. For an immediate native summary, type `/compact` after the save. |
 
 ![Claude Code saving a checkpoint and resuming after compaction](demo/windvane.gif)
 
@@ -59,10 +62,10 @@ Review windvane’s commands in `/hooks`, trust the ones you accept and start a 
 
 | You want to… | Try saying… |
 |---|---|
-| Keep a project convention | “Remember that the fixtures use UTC.” |
-| Recover a decision | “Search past sessions for why we changed the parser.” |
-| Review progress | “Show the latest checkpoint and the last test result.” |
-| Check a risky change | “What depends on this file?” |
+| Keep a project convention | "Remember that the fixtures use UTC." |
+| Recover a decision | "Search past sessions for why we changed the parser." |
+| Review progress | "Show the latest checkpoint and the last test result." |
+| Check a risky change | "What depends on this file?" |
 
 In Claude Code, open `/windvane` for the project pane or `/windvane-cost` for usage. In Codex, ask for windvane status or use `$windvane:reference`.
 
