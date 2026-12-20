@@ -785,7 +785,8 @@ def _mine(warm: Warm, op: str, args: dict, raw: dict) -> str:
             return "No session data found."
         if op == "struggles":
             patterns = _module("windvane.mining.patterns")
-            struggles = patterns.detect_struggles(index.sessions, project_root=project_path)
+            struggles = patterns.detect_struggles(index.sessions, project_root=project_path,
+                                                  windvane_storage_dir=storage)
             if not struggles:
                 return "No struggle patterns detected."
             return "\n".join(["Struggle areas:"] + [f"  {s.file_path}: {s.description}" for s in struggles[:10]])

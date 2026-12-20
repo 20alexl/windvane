@@ -384,6 +384,20 @@ def _schema_canary(index) -> str:
 
 
 def run_mining(project_path: str, mode: str, windvane_storage_dir: str):
+    """Keep the dedicated worker's lock, status and indirect writes in its selected store."""
+    previous = os.environ.get("WINDVANE_DIR")
+    storage = Path(windvane_storage_dir).expanduser().resolve() if windvane_storage_dir else _storage()
+    os.environ["WINDVANE_DIR"] = str(storage)
+    try:
+        _run_mining(project_path, mode, str(storage))
+    finally:
+        if previous is None:
+            os.environ.pop("WINDVANE_DIR", None)
+        else:
+            os.environ["WINDVANE_DIR"] = previous
+
+
+def _run_mining(project_path: str, mode: str, windvane_storage_dir: str):
     """
     Main mining worker. Runs in a background subprocess.
 
@@ -671,7 +685,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="windvane session miner")
     parser.add_argument("--project", required=True, help="Project path")
     parser.add_argument("--mode", default="post_session", help="Mining mode")
-    parser.add_argument("--storage", default="~/.windvane", help="Storage dir")
+    parser.add_argument("--storage", default="", help="Storage dir")
     args = parser.parse_args()
 
     if hasattr(os, "nice"):

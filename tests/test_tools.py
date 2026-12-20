@@ -448,6 +448,17 @@ def test_mine_reads_only_the_selected_store(warm, proj, monkeypatch):
     assert all(Path(p) == proj and Path(store) == warm.store.storage_dir for p, store in reads)
 
 
+def test_mine_struggles_reads_the_same_store_as_the_session_index(warm, proj, monkeypatch):
+    from types import SimpleNamespace
+    from windvane.mining import patterns, session_index
+
+    seen = []
+    monkeypatch.setattr(session_index, "resolve_project_index", lambda *a, **k: SimpleNamespace(sessions={}))
+    monkeypatch.setattr(patterns, "detect_struggles", lambda *a, **k: seen.append(k) or [])
+    call(warm, "mine", proj, operation="struggles")
+    assert Path(seen[0]["windvane_storage_dir"]) == warm.store.storage_dir
+
+
 def test_mine_reads_the_session_index_when_present(warm, proj):
     pytest.importorskip("windvane.mining.session_index")
     pytest.importorskip("windvane.mining.patterns")

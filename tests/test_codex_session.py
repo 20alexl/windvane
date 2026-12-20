@@ -26,6 +26,15 @@ def store(tmp_path, monkeypatch):
         yield root
 
 
+def test_mining_uses_the_callers_rollouts_even_if_another_host_started_the_daemon(store, tmp_path):
+    from windvane import daemon
+
+    request = request_for("mine", {"operation": "status"}, {"threadId": "main"})
+    child = {"CODEX_HOME": str(tmp_path / "other-client")}
+    daemon._set_session_env(child, request["env"])
+    assert child["CODEX_HOME"] == str(tmp_path / "codex")
+
+
 def test_identity_comes_only_from_the_call(store, tmp_path):
     project = tmp_path / "work"
     project.mkdir()
