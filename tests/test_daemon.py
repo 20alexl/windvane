@@ -287,6 +287,30 @@ def test_http_refuses_what_is_not_a_hook_post(ss, listener, monkeypatch):
 # ── POST /hook: the seam on windvane.events.dispatch ──────────────────────
 
 
+@pytest.mark.parametrize("original", [None, "0", "1"])
+def test_claude_hook_without_a_semantic_setting_keeps_the_daemon_value(ss, listener, monkeypatch, original):
+    from windvane import events, semantic
+
+    if original is None:
+        monkeypatch.delenv("WINDVANE_SEMANTIC", raising=False)
+    else:
+        monkeypatch.setenv("WINDVANE_SEMANTIC", original)
+    monkeypatch.setattr("windvane.config.plugin_config", lambda: {"semantic": True})
+    seen = []
+
+    def dispatch(event, _payload):
+        seen.append((event, os.environ.get("WINDVANE_SEMANTIC"), semantic.requested()))
+        return ""
+
+    monkeypatch.setattr(events, "dispatch", dispatch)
+    for event, env in (("stop_json", {}), ("codex_post_tool_json", {"WINDVANE_SEMANTIC": "0"}),
+                       ("stop_json", {"CLAUDE_CODE_SESSION_ID": "claude"})):
+        assert _post(listener, {"hook_event": event, "stdin": "{}", "env": env})[0] == 200
+        assert os.environ.get("WINDVANE_SEMANTIC") == original
+    assert seen == [("stop_json", original, original != "0"), ("codex_post_tool_json", "0", False),
+                    ("stop_json", original, original != "0")]
+
+
 def test_a_hook_post_applies_the_session_env_and_restores_it(ss, listener, monkeypatch):
     """Mocked seam: the dispatch sees the request's env and stdin; the
     daemon's own values come back after the call."""
