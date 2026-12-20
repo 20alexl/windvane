@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Callable, Iterable
 
 from windvane.codex.session import session_key
 
@@ -35,7 +35,8 @@ def _review(source) -> bool:
     return source == "review"
 
 
-def _metadata(stream: BinaryIO, session_id: str, project: Path) -> dict:
+def metadata(stream: BinaryIO, session_id: str | None, project: Path) -> dict:
+    """Discovery can learn the key from a header. All subsequent reads bind it."""
     header = stream.readline(_HEADER_BYTES)
     if not header.endswith(b"\n"):
         return {}
@@ -43,7 +44,10 @@ def _metadata(stream: BinaryIO, session_id: str, project: Path) -> dict:
     if not isinstance(record, dict) or record.get("type") != "session_meta":
         return {}
     meta = record.get("payload")
-    if not isinstance(meta, dict) or session_key(meta.get("id")) != session_id:
+    if not isinstance(meta, dict):
+        return {}
+    key = session_key(meta.get("id"))
+    if session_id is not None and key != session_id:
         return {}
     if _review(meta.get("source")) or _review(meta.get("thread_source")):
         return {}
@@ -84,8 +88,31 @@ def _rewind(result: Rollout, starts: list[int], count: int | None) -> None:
         starts.clear()
 
 
-def _records(lines: list[bytes], result: Rollout) -> None:
+def _history(stream: BinaryIO, size: int, result: Rollout) -> Iterable[bytes]:
+    """Stream through the original snapshot, leaving an unfinished line for later."""
+    result.offset = stream.tell()
+    while result.offset < size:
+        line = stream.readline(size - result.offset)
+        if not line.endswith(b"\n"):
+            result.incomplete = True
+            result.tail_intact = False
+            break
+        result.offset = stream.tell()
+        yield line
+
+
+def _records(lines: Iterable[bytes], result: Rollout, project_turn=None) -> None:
+    # Drafts and pressure keep a bounded tail. History retains only the
+    # projected records from older turns. Rewinds use positions in that list.
+    active = Rollout(valid=True, meta=result.meta) if project_turn else result
+
+    def finish_turn():
+        if project_turn and active.rows:
+            result.rows.extend(project_turn(active))
+            active.rows.clear()
+
     starts = []
+    turn = None
     for raw in lines:
         try:
             row = json.loads(raw)
@@ -103,26 +130,29 @@ def _records(lines: list[bytes], result: Rollout) -> None:
         payload = row["payload"]
         event = payload.get("type") if kind == "event_msg" else kind
         if event in _ROLLBACK or event in _REVERT:
+            finish_turn()
             _rewind(result, starts, payload.get("num_turns") if event in _ROLLBACK else None)
+            turn = None
             continue
         if kind not in _KINDS:
             continue
-        if event in ("task_started", "turn_started"):
+        # Some writers only give us a context, others emit both for a turn.
+        if event in ("task_started", "turn_started") or (
+                kind == "turn_context" and (not starts or payload.get("turn_id") != turn)):
+            finish_turn()
             starts.append(len(result.rows))
-        elif kind == "turn_context":
-            # Some writers only give us a context, others emit both for a turn.
-            prior = result.rows[starts[-1]]["payload"] if starts else {}
-            if not starts or payload.get("turn_id") != prior.get("turn_id"):
-                starts.append(len(result.rows))
+            turn = payload.get("turn_id")
         if kind == "compacted":
             # The replacement can contain replays of earlier work and injected text.
             message = payload.get("message")
             row["payload"] = {"message": message} if isinstance(message, str) else {}
-        result.rows.append(row)
+        active.rows.append(row)
+    finish_turn()
 
 
-def read_rollout(path: str, session_id: str, project_dir: str, *, limit: int = TAIL_BYTES) -> Rollout:
-    """Check the hook's thread and project against this file's own header."""
+def read_rollout(path: str, session_id: str, project_dir: str, *, limit: int = TAIL_BYTES,
+                 project_turn: Callable[[Rollout], Iterable[dict]] | None = None) -> Rollout:
+    """Read a bound tail, or the full file projected one turn at a time."""
     try:
         source = Path(path)
         project = Path(project_dir)
@@ -134,13 +164,16 @@ def read_rollout(path: str, session_id: str, project_dir: str, *, limit: int = T
             return Rollout()
         with source.open("rb") as stream:
             info = os.fstat(stream.fileno())
-            meta = _metadata(stream, session_id, project)
+            meta = metadata(stream, session_id, project)
             if not meta:
                 return Rollout()
             forked = any(meta.get(key) for key in ("forked_from_id", "forked_from", "parent_thread_id"))
             result = Rollout(valid=True, incomplete=forked, identity=(info.st_dev, info.st_ino))
             result.meta = {key: meta[key] for key in ("id", "cwd", "cli_version") if isinstance(meta.get(key), str)}
-            _records(_tail(stream, info.st_size, limit, result), result)
+            if project_turn:
+                _records(_history(stream, info.st_size, result), result, project_turn)
+            else:
+                _records(_tail(stream, info.st_size, limit, result), result)
             return result
     except (OSError, RuntimeError, TypeError, ValueError):
         return Rollout()
