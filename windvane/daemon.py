@@ -257,6 +257,12 @@ def _dispatch(events, event: str, payload: str):
     return None
 
 
+# The path the hook in hand came by, for its timing sample: "bridge" (POST
+# /hook) or "client" (the line protocol). Set per connection thread, so the
+# request itself stays exactly what the caller sent.
+_VIA = threading.local()
+
+
 def _serve_hook_event(request: dict) -> dict:
     """Run a hook dispatch in-process (``windvane.events.dispatch``). The
     entire win of the daemon: a cold hook process pays interpreter start +
@@ -268,31 +274,63 @@ def _serve_hook_event(request: dict) -> dict:
     _env = request.get("env")
     env: dict = _env if isinstance(_env, dict) else {}
 
+    t_recv = time.time()
+    t_wait = time.perf_counter()
+    t_run = t_done = None
+    try:
+        with _HOOK_LOCK:
+            t_run = time.perf_counter()
+            try:
+                return _serve_hook_event_locked(hook_type, payload, env)
+            finally:
+                t_done = time.perf_counter()
+    finally:
+        # After the lock is released, so a flush to disk never holds up the
+        # next hook in the queue.
+        if t_run is not None and t_done is not None:
+            _record_timing(request, hook_type, t_recv, t_wait, t_run, t_done)
+
+
+def _record_timing(request: dict, hook_type: str, t_recv: float, t_wait: float, t_run: float, t_done: float) -> None:
+    """One sample for windvane.perf: lock wait, handler time and, for a
+    command hook's client, its time from its first line to the daemon."""
+    try:
+        from windvane import perf
+
+        t0 = request.get("t0")
+        client_ms = (t_recv - float(t0)) * 1000 if isinstance(t0, (int, float)) else None
+        perf.record(hook_type, getattr(_VIA, "name", "client"), wait_ms=(t_run - t_wait) * 1000,
+                    run_ms=(t_done - t_run) * 1000, client_ms=client_ms)
+    except Exception:
+        pass
+
+
+def _serve_hook_event_locked(hook_type: str, payload: str, env: dict) -> dict:
+    """The body of _serve_hook_event, run while holding _HOOK_LOCK."""
     import contextlib
     import io
 
-    with _HOOK_LOCK:
-        from windvane import events
+    from windvane import events
 
-        old_env = _apply_session_env(env)
-        buf = io.StringIO()
-        out = ""
-        try:
-            with contextlib.redirect_stdout(buf):
-                try:
-                    ret = _dispatch(events, hook_type, payload)
-                    if isinstance(ret, str):
-                        out = ret
-                except SystemExit:
-                    pass
-        except Exception as e:
-            # ran: the handler started, so the client must not run it again.
-            return {"error": str(e)[:200], "ran": True}
-        finally:
-            _restore_env(old_env)
-        # dispatch returns what the hook printed; anything a handler wrote to
-        # stdout outside its capture is part of the hook's output too.
-        return {"output": out + buf.getvalue()}
+    old_env = _apply_session_env(env)
+    buf = io.StringIO()
+    out = ""
+    try:
+        with contextlib.redirect_stdout(buf):
+            try:
+                ret = _dispatch(events, hook_type, payload)
+                if isinstance(ret, str):
+                    out = ret
+            except SystemExit:
+                pass
+    except Exception as e:
+        # ran: the handler started, so the client must not run it again.
+        return {"error": str(e)[:200], "ran": True}
+    finally:
+        _restore_env(old_env)
+    # dispatch returns what the hook printed; anything a handler wrote to
+    # stdout outside its capture is part of the hook's output too.
+    return {"output": out + buf.getvalue()}
 
 
 HTTP_MAX_HEAD = 64 * 1024
@@ -477,6 +515,7 @@ def _serve_http(conn, data: bytes) -> None:
     if not isinstance(request, dict) or "hook_event" not in request:
         _http_reply(conn, 400, {"error": "body needs hook_event"})
         return
+    _VIA.name = "bridge"
     _http_reply(conn, 200, _serve_hook_event(request))
 
 
@@ -601,6 +640,7 @@ def _handle_client(conn, holder):
             return
 
         if "hook_event" in request:
+            _VIA.name = "client"
             response = json.dumps(_serve_hook_event(request)) + "\n"
             conn.sendall(response.encode("utf-8"))
             return
@@ -780,6 +820,12 @@ def _cleanup():
     that name another pid belong to a daemon that took over; an exit that
     deleted them left that daemon unreachable and the next hook spawned a
     third."""
+    try:
+        from windvane import perf
+
+        perf.flush()  # the samples since the last periodic write
+    except Exception:
+        pass
     try:
         owner = int(PID_FILE.read_text().strip())
     except (OSError, ValueError):

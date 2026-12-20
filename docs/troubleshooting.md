@@ -63,6 +63,19 @@ The hook timeouts in `hooks/hooks.json` are in seconds: 3 on the per-tool hooks,
 
 In an interactive session the bridge handles a slow daemon itself. A request that timed out may have run, so it is not repeated. For the next 30 seconds the events go to the command hooks while the daemon recovers. Tool calls to the daemon wait 60 seconds. A tool call that times out is not retried, and the model is told to check its effect before calling again.
 
+## How long hooks take
+
+The daemon records how long each hook it serves waited and ran. Print the table with:
+
+```bash
+python -m windvane.perf
+python -m windvane.perf --probe
+```
+
+Each row is one hook type and the path it came by. `bridge` is the plugin's own connection, with no process started. `client` is a command hook's process. `wait` is the time queued behind the hook before it, since the daemon runs one hook at a time. `run` is the handler. `client` is a command hook's time from its first line to the daemon, which covers reading the event and connecting. The interpreter start before that first line can't be seen from inside, and `--probe` times it on this machine. The last 512 samples per row are kept, in `perf.json` in the store, which is written at most every 30 seconds and when the daemon stops. A hook that runs without a daemon is not timed.
+
+The check before each tool call is never bridged, so its rows are always `client`. For any other event, many `client` rows mean the bridge is falling back to the command hooks, usually because another plugin has a command hook on the same event.
+
 ## The dim line a failed hook leaves
 
 In a session that hot-reloads the plugin folder, a failed hook or a module that did not load leaves one dim line in the transcript. In every other session the line goes to the debug log, as `windvane: <line>`. windvane's client catches its own failures and prints nothing, so such a line points at something outside the handler: the interpreter did not start, or the hook timed out. Check the interpreter and the daemon as above.

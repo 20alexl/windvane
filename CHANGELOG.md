@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Hook timings.** The daemon records how long each hook waited and ran, and by which path it came: the plugin's bridge or a command hook's process. `python -m windvane.perf` prints the table, and `--probe` times the interpreter start a command hook pays. See [How long hooks take](docs/troubleshooting.md#how-long-hooks-take).
+
 ## 1.0.34 (2026-12-20)
 
 - **The resume prompt follows a compaction when you typed while the turn ran.** In the desktop app, a message typed while Claude is working is queued and reaches plugins without the id of the running turn. windvane read such a message as you continuing after the compaction and skipped its resume prompt, so the session sat idle after `compact_now`. windvane now tracks whether a turn is running and counts only a message sent while none is. A message typed during the compaction itself still cancels the resume prompt, as before.
