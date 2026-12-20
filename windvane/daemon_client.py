@@ -123,6 +123,19 @@ def _dbg(msg: str) -> None:
         sys.stderr.write(f"[daemon_client] {msg}\n")
 
 
+def _engine_version() -> str:
+    """This install's version, sent so a daemon left running from an older
+    install exits after answering (daemon.note_client_version)."""
+    if _ENGINE_DIR not in sys.path:
+        sys.path.insert(0, _ENGINE_DIR)
+    try:
+        from windvane import __version__
+
+        return __version__
+    except Exception:
+        return ""
+
+
 def _try_daemon(hook_type: str, payload: str) -> bool:
     """One TCP round trip. True = the daemon has it (its output printed, or
     the outcome unknown); False = use the fallback. Once the request is sent, a
@@ -150,6 +163,7 @@ def _try_daemon(hook_type: str, payload: str) -> bool:
             "env": {k: os.environ.get(k, "") for k in SESSION_ENV
                     if k not in CODEX_MARKS or hook_type.startswith("codex_")},
             "t0": _T0,
+            "version": _engine_version(),
         }
         line = (json.dumps(request) + "\n").encode("utf-8")
         if len(line) > MAX_LINE_BYTES:

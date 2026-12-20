@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 
+from windvane import __version__
 from windvane.daemon import HOOK_HEADER, TOKEN_HEADER
 
 _TIMEOUT = 60
@@ -44,6 +45,7 @@ def _daemon(request: dict) -> dict | None:
         wire = {"codex_tool": request["tool"], "env": request["env"], "arguments": request["arguments"]}
         conn.request("POST", "/tool", json.dumps(wire).encode("ascii"), {
             HOOK_HEADER: "1", TOKEN_HEADER: token, "Content-Type": "application/json",
+            "X-Windvane-Version": __version__,
         })
         with conn.getresponse() as response:
             # The server also sends 400 for unexpected exceptions. Only

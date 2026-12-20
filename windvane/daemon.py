@@ -493,6 +493,7 @@ def _serve_http(conn, data: bytes) -> None:
     if not _token_ok(headers.get(TOKEN_HEADER.lower())):
         _http_reply(conn, 403, {"error": f"missing or wrong {TOKEN_HEADER} header"})
         return
+    note_client_version(headers.get(VERSION_HEADER.lower()))
     route = target.split("?", 1)[0]
     if route not in ("/hook", "/tool"):
         _http_reply(conn, 404, {"error": f"no route {target[:80]}"})
@@ -620,6 +621,42 @@ def _serve_tool_call(request: dict) -> dict:
 _NO_TIER = b'{"error": "no semantic tier"}\n'
 
 
+VERSION_HEADER = "X-Windvane-Version"
+_LISTENER: "socket.socket | None" = None  # the listening socket, so a newer client can close it
+_NEWER_CLIENT = threading.Event()
+
+
+def _version_tuple(text) -> "tuple | None":
+    try:
+        parts = tuple(int(p) for p in str(text).strip().split("."))
+        return parts if parts else None
+    except (TypeError, ValueError):
+        return None
+
+
+def note_client_version(text) -> None:
+    """A client newer than this daemon's own code means the plugin was
+    upgraded while the daemon kept running: the request it sent is still
+    answered, and then the daemon stops taking new ones and exits, so the
+    next hook starts a daemon from the client's newer code. An older or
+    unversioned client is served as before, so two installs at different
+    versions never take turns stopping each other's daemon."""
+    from windvane import __version__
+
+    theirs, ours = _version_tuple(text), _version_tuple(__version__)
+    if theirs and ours and theirs > ours:
+        _NEWER_CLIENT.set()
+
+
+def _stop_if_superseded() -> None:
+    if _NEWER_CLIENT.is_set() and _LISTENER is not None:
+        print("A newer windvane client connected - exiting so the next hook starts the new code.", file=sys.stderr)
+        try:
+            _LISTENER.close()
+        except OSError:
+            pass
+
+
 def _handle_client(conn, holder):
     """Handle a single client connection: one request, either protocol (the
     module docstring); the first line decides. ``holder`` is the encoder
@@ -662,6 +699,7 @@ def _handle_client(conn, holder):
         if not isinstance(request, dict) or not _token_ok(request.pop("token", None)):
             conn.sendall(b'{"error": "missing or wrong token"}\n')
             return
+        note_client_version(request.pop("version", None))
 
         if "hook_event" in request:
             _VIA.name = "client"
@@ -683,6 +721,7 @@ def _handle_client(conn, holder):
             pass
     finally:
         conn.close()
+        _stop_if_superseded()
 
 
 def serve():
@@ -715,6 +754,8 @@ def serve():
     server_sock.bind(("127.0.0.1", 0))
     port = server_sock.getsockname()[1]
     server_sock.listen(LISTEN_BACKLOG)
+    global _LISTENER
+    _LISTENER = server_sock
 
     # Write model signature, PID, token and port so hooks can find and
     # validate us. The port file goes last: a client that reads it finds the
@@ -776,6 +817,8 @@ def serve():
 
     try:
         while True:
+            if _NEWER_CLIENT.is_set():
+                break  # _stop_if_superseded closed the listener
             server_sock.settimeout(60.0)  # Check idle every 60s
             try:
                 conn, addr = server_sock.accept()
@@ -791,6 +834,10 @@ def serve():
                 if time.time() - last_activity > IDLE_TIMEOUT:
                     print("Idle timeout - shutting down.", file=sys.stderr)
                     break
+            except OSError:
+                if _NEWER_CLIENT.is_set():
+                    break  # the listener was closed under accept
+                raise
             if holder is not None and holder.idle_for() > MODEL_IDLE_SECS:
                 holder.unload()
             if time.time() - last_code_check >= CODE_CHECK_SECS:
@@ -800,6 +847,9 @@ def serve():
                     break
     finally:
         server_sock.close()
+        # A hook another thread is serving finishes before the files go.
+        if _HOOK_LOCK.acquire(timeout=15):
+            _HOOK_LOCK.release()
         _cleanup()
         lock.release()
 

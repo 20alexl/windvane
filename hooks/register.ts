@@ -300,7 +300,7 @@ function hostOf($: EngineInterface): Host {
     post: (port, token, path, body) =>
       $.http.fetch(`http://127.0.0.1:${port}/${path}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Windvane-Hook': '1', 'X-Windvane-Token': token },
+        headers: { 'Content-Type': 'application/json', 'X-Windvane-Hook': '1', 'X-Windvane-Token': token, 'X-Windvane-Version': VERSION },
         body,
       }),
     storeGet: key => $.store.get(key),

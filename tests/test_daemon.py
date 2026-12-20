@@ -1140,3 +1140,64 @@ def test_a_served_hook_records_its_timing_by_path(ss, listener, monkeypatch):
     assert rows["bridge"]["n"] == 1 and rows["bridge"]["client_p50"] is None
     assert rows["client"]["n"] == 1 and rows["client"]["client_p50"] >= 40
     perf.reset()
+
+
+# ── a daemon left over from an older install ──────────────────────────────
+
+
+class _FakeListener:
+    closed = False
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.mark.parametrize("client, stops", [("9.0.0", True), ("1.0.0", False), (None, False), ("garbage", False)])
+def test_only_a_newer_client_stops_the_daemon(ss, client, stops):
+    from windvane import __version__
+
+    ours = tuple(int(p) for p in __version__.split("."))
+    if client == "9.0.0":
+        client = ".".join(str(n) for n in (ours[0] + 1, 0, 0))
+    ss.note_client_version(client)
+    assert ss._NEWER_CLIENT.is_set() is stops
+    ss.note_client_version(__version__)  # the same version never stops it
+    assert ss._NEWER_CLIENT.is_set() is stops
+
+
+def test_a_newer_line_client_is_answered_then_the_listener_closes(ss, listener, monkeypatch):
+    fake = _FakeListener()
+    monkeypatch.setattr(ss, "_LISTENER", fake)
+    monkeypatch.setattr(ss, "_serve_hook_event", lambda request: {"output": "served"})
+    line = _raw(listener, _line({"hook_event": "prompt_json", "stdin": "{}", "env": {}, "version": "99.0.0"}))
+    assert json.loads(line) == {"output": "served"}
+    for _ in range(50):
+        if fake.closed:
+            break
+        time.sleep(0.02)
+    assert fake.closed
+
+
+def test_a_same_version_http_client_leaves_the_listener_open(ss, listener, monkeypatch):
+    from windvane import __version__
+
+    fake = _FakeListener()
+    monkeypatch.setattr(ss, "_LISTENER", fake)
+    monkeypatch.setattr(ss, "_serve_hook_event", lambda request: {"output": "served"})
+    status = _post(listener, {"hook_event": "prompt_json", "stdin": "{}", "env": {}},
+                   headers={"X-Windvane-Version": __version__})[0]
+    assert status == 200
+    time.sleep(0.1)
+    assert not fake.closed
+    _post(listener, {"hook_event": "prompt_json", "stdin": "{}", "env": {}}, headers={"X-Windvane-Version": "99.0.0"})
+    for _ in range(50):
+        if fake.closed:
+            break
+        time.sleep(0.02)
+    assert fake.closed
+
+
+def test_the_hook_client_sends_its_install_version():
+    from windvane import __version__, daemon_client
+
+    assert daemon_client._engine_version() == __version__

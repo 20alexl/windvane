@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.36 (2026-12-20)
+
+- **A daemon left over from an older install makes way.** The daemon serves the code it started with and only watched its own copy of the package for changes. After an upgrade, or with Claude Code and Codex on different installs, a daemon from the older copy kept answering every session, newer ones included, until its idle timeout. Every client now sends its version. A daemon that answers a client newer than itself stops taking requests and exits once the hook in hand is done, and the next hook starts one from the newer code. Older clients are still served, so two installs at different versions never take turns stopping each other's daemon. A daemon from 1.0.35 or earlier has no such check: it goes at its idle timeout, or stop it once.
+
+Tests: the Python and mod tests pass, and a real daemon was checked to exit after a newer client and keep running after one of its own version. Sessions already running need `/reload-plugins` to pick this up.
+
 ## 1.0.35 (2026-12-20)
 
 - **[windvane for Codex CLI](docs/codex.md).** A local plugin brings the six tools and session hooks to Codex. Start a new chat in either app to see the latest project checkpoint and which app saved it. Both apps use the same limited history. In Codex, context warnings are estimates and you run `/compact` yourself after a save.

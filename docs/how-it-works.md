@@ -103,7 +103,7 @@ Each call goes first to the daemon, `POST /tool` with the call's arguments, the 
 
 ## The daemon
 
-The daemon binds a random port on 127.0.0.1 and writes it to `daemon_port` in the store. It holds a process lock for its lifetime, so only one runs per store. It exits after 30 idle minutes, set by `WINDVANE_DAEMON_TIMEOUT` in seconds, or as soon as the package's source files change on disk. The next hook starts a new one. Hook events are served from the first moment. Dispatch is serialised, since the handlers share per-call state, and each takes a few milliseconds when warm.
+The daemon binds a random port on 127.0.0.1 and writes it to `daemon_port` in the store. It holds a process lock for its lifetime, so only one runs per store. It exits after 30 idle minutes, set by `WINDVANE_DAEMON_TIMEOUT` in seconds, as soon as the package's source files change on disk, or once it has answered a client from a newer windvane install: after an upgrade, or when Claude Code and Codex run different versions, the daemon left over from the older code makes way. An older client is still served. The next hook starts a new one. Hook events are served from the first moment. Dispatch is serialised, since the handlers share per-call state, and each takes a few milliseconds when warm.
 
 One listener serves two protocols, chosen by the first line of a connection. The thin client sends a JSON line. The mod sends HTTP, `POST /hook` and `POST /tool`, which must carry the `X-Windvane-Hook: 1` header and a loopback host if they send one. A web page can neither add that header across origins nor pass the host check through DNS rebinding, so a browser cannot drive the handlers.
 
