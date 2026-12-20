@@ -1,12 +1,14 @@
 # How it works
 
+This page describes Claude Code. For Codex, see [the Codex guide](codex.md). Both clients use the [same engine and local store](reference.md#data-and-privacy).
+
 ## Three parts
 
 windvane has a mod, an engine and a daemon.
 
 ![The mod in the session, the daemon, the engine and the store](assets/architecture.svg)
 
-- The **mod** is the hooks module in `hooks/`, written in TypeScript and loaded by Claude Code in an interactive session. It draws the status segment, the band and the pane, registers the six tools and the commands, trims tool results, rewrites agent prompts, compacts the conversation and keeps the ledger.
+- The **mod** is the hooks module in `hooks/`, written in TypeScript and loaded by Claude Code in an interactive session. It draws the status segment, the band and the pane, registers the six tools and the commands, trims tool results, supplies context when an agent starts, compacts the conversation and keeps the ledger.
 - The **engine** is the Python package in `windvane/` at the root of the plugin. It holds the memory store, the checkpoint ring, the recorder, the rules, the mining of past sessions and every hook handler (the `events` subpackage). It has no dependencies. The mod runs it as `python -m windvane.<module>` with the plugin folder on the module path, so nothing has to be installed beside the plugin.
 - The **daemon** is one resident Python process that keeps the engine's imports loaded and answers requests on a loopback port. A cold hook process pays interpreter start and the package imports before any work. The daemon pays them once.
 
