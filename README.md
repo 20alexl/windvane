@@ -2,13 +2,21 @@
 
 # windvane
 
-**Pick up a coding task where you left it, in Claude Code or Codex.**
+**The babysitter for long Claude Code sessions.** windvane watches the context window, steers the session through compaction and keeps the model on task, so a long run carries on without a hand on it.
 
-windvane records the files you change, the tests you run and the steps still open. Before a long conversation gets compacted, it saves a checkpoint. When work resumes, the assistant gets the checkpoint and your project rules together.
+Without it, keeping a long session on track is a watch: the context fill, the moment to ask for a checkpoint, the moment to compact, whether the work was picked back up, whether the model is still doing what you asked. windvane keeps that watch.
 
-Use either client or switch between them. Both read the same local store. Each session keeps its own place.
+- **It watches the context.** The fill is read on a timer. The model hears about it at an early mark, a heads-up and a last call, so it saves and compacts at the end of a step instead of mid-edit.
+- **It compacts at the right point and resumes the work.** A recorder drafts the checkpoint from what the session already did. `compact_now` banks it and compacts at the turn boundary. The rules and the checkpoint ride inside the compacted conversation, and if Claude Code does not pick the work back up by itself, one prompt of windvane's resumes it.
+- **It keeps the model on task.** The project rules arrive at every session start and with every subagent. A rule with a detector is checked before a matching command runs. Past mistakes for a file show before it is edited. In an unattended run, turns that make no progress earn strikes, and enough strikes halt the run instead of letting it spin.
+- **It guards the door.** Long tool results are trimmed and recognised secrets are redacted before they reach the context.
+- **It shows where the session stands.** A status segment, a band, the `/windvane` pane and a token ledger.
 
 The principle: never ask the model to write what the machine can record.
+
+![Claude Code saving a checkpoint and resuming after compaction](demo/windvane.gif)
+
+windvane also runs in **Codex**. Both apps share the same local store, so a new session in either one can pick up the other's checkpoint, and each session gets its own back after a compaction.
 
 ## Install
 
@@ -50,13 +58,10 @@ Review windvane's commands in `/hooks`, trust the ones you accept and start a ne
 - **Before an edit**, it surfaces mistakes and fixes associated with the file. A matching project rule can warn before a tool runs.
 - **As you work**, it updates the checkpoint draft and tracks test results. If a command's outcome is unknown, windvane leaves it unknown.
 - **As context fills**, it reminds the assistant to save at a step boundary. The two clients handle compaction differently.
-- **In Claude Code, also:** each subagent starts with the project rules and the past mistakes for the files its prompt names. Long tool results are trimmed and recognised secrets redacted. A status segment, a band and the `/windvane` pane show the fill and the checkpoint.
 
 | Claude Code | Codex |
 |---|---|
 | In an interactive session, `compact_now` saves the draft and requests compaction at turn end. windvane can resume the work if Claude Code doesn't. | `compact_now` saves the draft. Codex compacts at its configured limit. For an immediate native summary, type `/compact` after the save. |
-
-![Claude Code saving a checkpoint and resuming after compaction](demo/windvane.gif)
 
 ## Things to ask
 
