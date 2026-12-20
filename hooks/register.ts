@@ -88,6 +88,12 @@ const MIRROR_EVERY_MS = 10_000
 // 2.1.332, read from the transcripts on 2026-11-29). The prompt waits this
 // long and is sent only when no such turn has started.
 const RESUME_GRACE_MS = 5_000
+// compact_now's compaction refused at the turn end runs as /compact this long
+// after the hook has returned.
+const COMMAND_FALLBACK_MS = 500
+// After a Stop, how long the turn end has to start compact_now's compaction
+// before the Stop starts it itself (a host that raises no turn end).
+const STOP_FALLBACK_MS = 2_000
 
 // The prompt that resumes the work after a compaction windvane started
 // (continue_after_compact). The engine runs it as a turn of its own once the
@@ -467,6 +473,86 @@ async function recordTurn($: EngineInterface, e: TurnCompleteInput): Promise<num
   return entry.cost_usd
 }
 
+// What compactAttempt reads and sets of a load's state, as closures.
+type CompactSide = {
+  wanted: () => boolean // the compaction is still asked for
+  refused: () => void // given up until the next turn end
+  done: (fill: number | undefined) => void // compacted, or vetoed (undefined)
+  armResume: () => boolean // false: no resume prompt (the setting is off)
+  resumeVerdict: () => 'self' | 'stale' | 'send'
+  vetoed: () => boolean // a hook vetoed the last compaction since vetoReset
+  vetoReset: () => void
+}
+
+// The compaction compact_now asked for, at the turn end. Where the engine
+// compacts between turns, $.session.compact does it there. A host that
+// refuses it (an SDK host such as the desktop app compacts only inside a
+// turn, as a /compact prompt; or a turn had begun after all) gets /compact
+// run as a command instead, queued until the session is idle. When that
+// fails too, the transcript says why, and the request stands for the next
+// turn end.
+async function compactAttempt($: EngineInterface, side: CompactSide): Promise<void> {
+  try {
+    const out = await $.session.compact()
+    const compacted = !('skip' in out && out.skip)
+    // Done, or vetoed by a hook: either way this band is answered.
+    side.done(compacted ? await fillOf($) : undefined)
+    await update($, compactPending, () => false)
+    if (compacted) resumeAfter($, side)
+  } catch (err) {
+    $.ui.log(`${PLUGIN}: compaction refused at the turn end, running /compact instead: ${String(err)}`, { to: 'debug' })
+    // Off the hook's own stack: a command run inside a hook the turn waits
+    // on is refused.
+    $.clock.after(COMMAND_FALLBACK_MS, () => {
+      if (!side.wanted()) return
+      void compactByCommand($, side)
+    })
+  }
+}
+
+// /compact as a command. The session.compact hooks below see that
+// compaction like any other: the brief rides in it, and one that stood
+// clears the request (side.wanted() turns false).
+async function compactByCommand($: EngineInterface, side: CompactSide): Promise<void> {
+  side.vetoReset()
+  try {
+    await $.command.run({ command: 'compact' })
+  } catch (err) {
+    side.refused()
+    $.ui.log(`${PLUGIN}: compact_now could not compact (${String(err)}); it is asked again at the next turn end, or type /compact`)
+    return
+  }
+  // /compact ran: compacted, or vetoed by a hook; either way this band is
+  // answered (the session.compact hooks below may have said so already).
+  const vetoed = side.vetoed()
+  if (side.wanted()) {
+    side.done(vetoed ? undefined : await fillOf($))
+    await update($, compactPending, () => false)
+  }
+  if (!vetoed) resumeAfter($, side)
+}
+
+// The resume prompt, a fallback: it waits RESUME_GRACE_MS after the
+// compaction and is sent only when Claude Code has not resumed by itself and
+// the person has not typed meanwhile.
+function resumeAfter($: EngineInterface, side: CompactSide): void {
+  if (!side.armResume()) return
+  $.clock.after(RESUME_GRACE_MS, () => {
+    const verdict = side.resumeVerdict()
+    if (verdict === 'self') {
+      $.ui.log(`${PLUGIN}: Claude Code resumed after the compaction; no resume prompt`)
+      return
+    }
+    if (verdict === 'stale') {
+      $.ui.log(`${PLUGIN}: the person continued the session during the compaction; no resume prompt`)
+      return
+    }
+    void $.prompt.submit({ text: CONTINUE_TEXT }).catch(err => {
+      $.ui.log(`${PLUGIN}: the continue after the compaction failed: ${String(err)}`)
+    })
+  })
+}
+
 export const register: Register = (on, options) => {
   // The options are fixed for this load; a change reloads the module.
   const settings = settingsOf(options)
@@ -481,6 +567,7 @@ export const register: Register = (on, options) => {
   const bandState: BandState = { early: false } // the checkpoint band (updateBand)
   let compactAsked = false // compact_now succeeded this turn
   let compactRequested = false // a compaction is under way
+  let compactVetoed = false // a hook vetoed a compaction since compactByCommand began
   // The fill as read right after a compaction. Claude Code's usage figures
   // keep the pre-compaction size until the next request records the
   // rewritten conversation's, so a reading equal to this one says nothing:
@@ -709,6 +796,18 @@ export const register: Register = (on, options) => {
     return next(e)
   })
   on('classic.Stop', async ($, e, next) => {
+    // The main conversation stopped with compact_now's compaction asked for:
+    // the turn end starts it, and when the host raised none in time, this
+    // does.
+    if (compactAsked && !compactRequested) {
+      $.clock.after(STOP_FALLBACK_MS, () => {
+        if (!compactAsked || compactRequested) return
+        compactRequested = true
+        void compactAttempt($, compactSide).catch(() => {
+          compactRequested = false
+        })
+      })
+    }
     const got = await bridgeDecision(hostOf($), e)
     if ('answer' in got) return { ...got.answer }
     return next(e)
@@ -936,50 +1035,40 @@ export const register: Register = (on, options) => {
       const tokens = await fillOf($)
       const at = tokens !== undefined && bandState.point ? ` at ${Math.round((100 * tokens) / bandState.point)}%` : ''
       $.ui.toast(`${PLUGIN}: compact_now: draft banked, compacting${at}`)
-      let compacted = false
-      try {
-        const out = await $.session.compact()
-        compacted = !('skip' in out && out.skip)
-        // Done, or vetoed by a hook: either way this band is answered.
-        noteCompacted(compacted ? await fillOf($) : undefined)
-        await update($, compactPending, () => false)
-      } catch (err) {
-        // Refused (a turn had begun after all) or failed: the save still
-        // stands in the band, so the next turn end asks again. Nothing is
-        // lost, and nothing is said in the transcript.
-        compactRequested = false
-        $.ui.log(`${PLUGIN}: compaction not done, retried at the next turn end: ${String(err)}`, { to: 'debug' })
-      }
-      if (compacted && settings.continueAfterCompact) {
-        // The resume prompt, a fallback: it waits RESUME_GRACE_MS after the
-        // hook has returned and is sent only when Claude Code has not
-        // resumed by itself and the person has not typed meanwhile.
-        awaitingResume = true
-        resumedBySelf = false
-        $.clock.after(RESUME_GRACE_MS, () => {
-          awaitingResume = false
-          if (resumedBySelf) {
-            $.ui.log(`${PLUGIN}: Claude Code resumed after the compaction; no resume prompt`)
-            return
-          }
-          if (continueStale()) {
-            $.ui.log(`${PLUGIN}: the person continued the session during the compaction; no resume prompt`)
-            return
-          }
-          void $.prompt.submit({ text: CONTINUE_TEXT }).catch(err => {
-            $.ui.log(`${PLUGIN}: the continue after the compaction failed: ${String(err)}`)
-          })
-        })
-      }
+      await compactAttempt($, compactSide)
     }
     return done
   })
+
+  // compactAttempt's view of this load's state.
+  const compactSide: CompactSide = {
+    wanted: () => compactRequested,
+    refused: () => {
+      compactRequested = false
+    },
+    done: fill => noteCompacted(fill),
+    armResume: () => {
+      if (!settings.continueAfterCompact) return false
+      awaitingResume = true
+      resumedBySelf = false
+      return true
+    },
+    resumeVerdict: () => {
+      awaitingResume = false
+      return resumedBySelf ? 'self' : continueStale() ? 'stale' : 'send'
+    },
+    vetoed: () => compactVetoed,
+    vetoReset: () => {
+      compactVetoed = false
+    },
+  }
 
   // Any compaction that stood, the engine's or the person's, opens a new
   // cycle once it is done (a vetoed or refused one leaves the band as it
   // was, so the save still counts at the next turn end).
   on('session.compact', async ($, e, next) => {
     const out = await next(e)
+    if (e.trigger !== 'precompute' && 'skip' in out && out.skip) compactVetoed = true
     if (e.trigger !== 'precompute' && !('skip' in out && out.skip)) {
       noteCompacted(await fillOf($))
       await update($, compactPending, () => false)

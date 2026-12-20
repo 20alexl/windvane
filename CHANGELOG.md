@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.33 (2026-12-20)
+
+- **`compact_now` compacts in the Claude desktop app.** The desktop app runs Claude Code as an SDK session, where a plugin cannot compact directly ("compaction here runs inside a turn"). windvane asked at every turn end, was refused each time, and logged the refusal only to the debug log, so the conversation never compacted and nothing said why. Now, when the direct call is refused, windvane runs `/compact` as a command half a second after the turn ends, the same as if you had typed it. The brief still rides in the compaction and the resume prompt still follows when Claude Code does not carry on by itself. If `/compact` cannot run either, a line in the transcript says so and the compaction is asked for again at the next turn end. A host that raises no turn end has the compaction started from the Stop instead.
+
+Tests: the mod's tests pass, and the fix was checked live in the desktop app. Sessions already running need `/reload-plugins` to pick this up.
+
 ## 1.0.32 (2026-12-14)
 
 - **windvane takes far less of the machine.** On a busy workspace the daemon had used 4.7 CPU-hours in 17 hours and held 1.1 GB: a live mining pass every five minutes, each spending about 13 s in the semantic encoder on every core it could get. Now:

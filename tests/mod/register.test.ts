@@ -173,8 +173,13 @@ type Counters = {
   prompts?: string[]
   contexts?: (readonly string[] | undefined)[]
   veto?: boolean
-  // The engine refuses the compaction (a turn had begun): the call rejects.
+  // The engine refuses the plugin's own compaction call (a turn had begun, or
+  // an SDK host): the call rejects.
   refuse?: boolean
+  // The /compact command fails as well.
+  commandRefuse?: boolean
+  // /compact runs, as the engine runs it.
+  commands?: number
   // The compaction takes until this settles (the person may type meanwhile).
   hold?: Promise<void>
   logs?: string[]
@@ -203,8 +208,8 @@ function inBand(
   on('session.root', () => ({ value: 'E:/demo' }))
   on('session.cwd', () => ({ value: 'E:/demo/proj' }))
   on('session.usage', () => ({ value: { ...usageAt(counters.tokens ?? tokens, counters.point),...(counters.cost === undefined ? {} : { cost: { usd: counters.cost } }) } }))
-  on('session.compact', async () => {
-    if (counters.refuse) throw new Error('$.session.compact: a turn is running (t9); the conversation compacts between turns')
+  on('session.compact', async ($, e) => {
+    if (counters.refuse && e.trigger !== 'manual') throw new Error('$.session.compact: a turn is running (t9); the conversation compacts between turns')
     if (counters.hold) await counters.hold
     if (counters.veto) return { skip: 'blocked by a hook' }
     counters.compactions += 1
@@ -249,6 +254,16 @@ function inBand(
   })
   on('turn.complete', () => ({ text: '' }))
   on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  // The engine's /compact: the compaction a person types, through every hook.
+  on('command.run', async ($, e) => {
+    if (e.command !== 'compact') return { text: '' }
+    if (counters.commandRefuse) throw new Error('command.run: the session is closing')
+    // The engine compacts here; the test's own session.compact hook is not
+    // reached from its own call, so the compaction is counted here.
+    counters.commands = (counters.commands ?? 0) + 1
+    counters.compactions += 1
+    return { text: 'Compacted' }
+  })
 }
 
 test('compact_now banks, then compacts once when the turn ends', async ($, on) => {
@@ -381,7 +396,7 @@ test('a slow mirror tick is not overlapped by the next one', async ($, on) => {
 test('a prompt that comes before a pending compaction tells the model it is pending', async ($, on) => {
   // A queued message started the next turn first, so the compaction was
   // refused; the model on that turn must not ask for it again.
-  const counters: Counters = { compactions: 0, statuses: [], briefs: 0, refuse: true, logs: [] }
+  const counters: Counters = { compactions: 0, statuses: [], briefs: 0, refuse: true, commandRefuse: true, logs: [] }
   const clock = mock.clock(on)
   inBand(on, counters)
 
@@ -389,7 +404,7 @@ test('a prompt that comes before a pending compaction tells the model it is pend
   await $.prompt.submit({ text: 'before any compact_now', wait: false, origin: { kind: 'peer' } } as never)
   await $.tool.call({ tool: 'mcp__windvane__compact_now' } as never)
   await $.turn.complete(turnEnd())
-  await clock.advance(1_000)
+  await clock.advance(2_000) // the /compact command refused too
   await $.prompt.submit({ text: 'a message from another session', wait: false, origin: { kind: 'peer' } } as never)
   expect(counters.contexts?.[0] ?? []).toEqual([])
   const note = (counters.contexts?.[1] ?? []).join('\n')
@@ -404,26 +419,82 @@ test('a prompt that comes before a pending compaction tells the model it is pend
   expect((counters.contexts?.at(-1) ?? []).join('\n')).not.toContain('compact_now')
 })
 
-test('a compaction the engine refuses is asked for again at the next turn end, with nothing said', async ($, on) => {
+test('a compaction refused at the turn end runs as /compact instead', async ($, on) => {
   const counters: Counters = { compactions: 0, statuses: [], briefs: 0, refuse: true, logs: [] }
   const clock = mock.clock(on)
   inBand(on, counters)
 
   await $.session.start(START)
   await $.tool.call({ tool: 'mcp__windvane__compact_now' } as never)
+  // An SDK host (the desktop app) refuses the plugin's own compaction call.
   await $.turn.complete(turnEnd())
-  await clock.advance(1_000)
   expect(counters.compactions).toBe(0)
-  // The refusal goes to the debug log alone, never into the transcript.
-  const said = counters.logs!.filter(l => l.includes('compaction'))
+  // Once the hook has returned, /compact runs as a command and compacts.
+  await clock.advance(1_000)
+  expect({ commands: counters.commands, compactions: counters.compactions }).toEqual({ commands: 1, compactions: 1 })
+  await clock.advance(6_000) // past RESUME_GRACE_MS
+  expect(counters.prompts?.length).toBe(1)
+  // The refusal went to the debug log alone.
+  const refusals = counters.logs!.filter(l => l.includes('refused'))
+  expect(refusals.length).toBe(1)
+  expect(refusals[0]).toContain('"to":"debug"')
+  // Asked once, compacted once.
+  await $.turn.complete(turnEnd())
+  await clock.advance(10_000)
+  expect(counters.compactions).toBe(1)
+})
+
+test('a compaction the command cannot run either is said in the transcript and asked again at the next turn end', async ($, on) => {
+  const counters: Counters = { compactions: 0, statuses: [], briefs: 0, refuse: true, commandRefuse: true, logs: [] }
+  const clock = mock.clock(on)
+  inBand(on, counters)
+
+  await $.session.start(START)
+  await $.tool.call({ tool: 'mcp__windvane__compact_now' } as never)
+  await $.turn.complete(turnEnd())
+  await clock.advance(2_000)
+  expect(counters.compactions).toBe(0)
+  const said = counters.logs!.filter(l => l.includes('could not compact'))
   expect(said.length).toBe(1)
-  expect(said[0]).toContain('"to":"debug"')
+  expect(said[0]).not.toContain('"to":"debug"')
+  expect(said[0]).toContain('/compact')
   // The request still stands: the next turn end compacts.
   counters.refuse = false
   await $.turn.complete(turnEnd())
   await clock.advance(6_000) // past RESUME_GRACE_MS
   expect(counters.compactions).toBe(1)
   expect(counters.prompts?.length).toBe(1)
+})
+
+test('a host that raises no turn end: the Stop starts compact_now\'s compaction', async ($, on) => {
+  const counters: Counters = { compactions: 0, statuses: [], briefs: 0, logs: [] }
+  const clock = mock.clock(on)
+  inBand(on, counters)
+  on('classic.Stop', () => ({}))
+
+  await $.session.start(START)
+  await $.tool.call({ tool: 'mcp__windvane__compact_now' } as never)
+  await $.classic.Stop({ stop_hook_active: false } as never)
+  await clock.advance(1_000)
+  expect(counters.compactions).toBe(0)
+  await clock.advance(1_500) // past the Stop's wait for the turn end
+  expect(counters.compactions).toBe(1)
+  await clock.advance(6_000)
+  expect(counters.prompts?.length).toBe(1)
+})
+
+test('a Stop followed by the turn end compacts once', async ($, on) => {
+  const counters: Counters = { compactions: 0, statuses: [], briefs: 0, logs: [] }
+  const clock = mock.clock(on)
+  inBand(on, counters)
+  on('classic.Stop', () => ({}))
+
+  await $.session.start(START)
+  await $.tool.call({ tool: 'mcp__windvane__compact_now' } as never)
+  await $.classic.Stop({ stop_hook_active: false } as never)
+  await $.turn.complete(turnEnd())
+  await clock.advance(10_000)
+  expect(counters.compactions).toBe(1)
 })
 
 test('after a compaction the fill reads stale until it changes: no band, no fill in the mirror', async ($, on) => {
