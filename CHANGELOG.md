@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **`mine struggles` finds recurring trouble in the selected store.** It now looks for recorded mistakes in the same windvane store as the session index. Previously it looked in the daemon’s working directory and could report no patterns even when several sessions had errors in the same file.
+- **`mine decisions` shows the right conversation and redacts nearby secrets.** When the same text appears twice in a session, each result now shows the messages around that occurrence. The surrounding messages go through the same secret filter as the search results.
+
 ## 1.0.33 (2026-12-20)
 
 - **`compact_now` compacts in the Claude desktop app.** The desktop app runs Claude Code as an SDK session, where a plugin cannot compact directly ("compaction here runs inside a turn"). windvane asked at every turn end, was refused each time, and logged the refusal only to the debug log, so the conversation never compacted and nothing said why. Now, when the direct call is refused, windvane runs `/compact` as a command half a second after the turn ends, the same as if you had typed it. The brief still rides in the compaction and the resume prompt still follows when Claude Code does not carry on by itself. If `/compact` cannot run either, a line in the transcript says so and the compaction is asked for again at the next turn end. A host that raises no turn end has the compaction started from the Stop instead.

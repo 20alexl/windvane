@@ -448,15 +448,28 @@ def test_mine_reads_only_the_selected_store(warm, proj, monkeypatch):
     assert all(Path(p) == proj and Path(store) == warm.store.storage_dir for p, store in reads)
 
 
-def test_mine_struggles_reads_the_same_store_as_the_session_index(warm, proj, monkeypatch):
-    from types import SimpleNamespace
-    from windvane.mining import patterns, session_index
+def test_mine_struggles_reads_the_same_store_as_the_session_index(tmp_path, warm, proj, monkeypatch):
+    from windvane.mining.session_index import SessionMeta, get_or_create_index
 
-    seen = []
-    monkeypatch.setattr(session_index, "resolve_project_index", lambda *a, **k: SimpleNamespace(sessions={}))
-    monkeypatch.setattr(patterns, "detect_struggles", lambda *a, **k: seen.append(k) or [])
-    call(warm, "mine", proj, operation="struggles")
-    assert Path(seen[0]["windvane_storage_dir"]) == warm.store.storage_dir
+    edited = proj / "worker.py"
+    edited.touch()
+    directory = warm.store.register_project(str(proj))
+    index = get_or_create_index(directory)
+    for sid in ("first", "second"):
+        index.update_session(SessionMeta(session_id=sid, files_edited=[str(edited)]))
+    index.save()
+    extractions = directory / "extractions"
+    extractions.mkdir()
+    mistake = {"session_id": "first", "mistakes": [{"related_files": [str(edited)]}]}
+    (extractions / "first.json").write_bytes(json.dumps(mistake).encode())
+
+    # Neither the working directory nor the current default holds the warm store's data.
+    with monkeypatch.context() as patch:
+        patch.chdir(tmp_path)
+        patch.setenv("WINDVANE_DIR", str(tmp_path / "other"))
+        out = call(warm, "mine", proj, operation="struggles")
+    assert not out["isError"]
+    assert f"{edited}: Edited in 2 sessions, errors traced to it in 1" in out["text"]
 
 
 def test_mine_reads_the_session_index_when_present(warm, proj):
