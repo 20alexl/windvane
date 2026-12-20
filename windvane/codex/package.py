@@ -59,7 +59,7 @@ def manual_config() -> str:
     quoted = "'" + script.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(script)
     command = f"{server['command']} -I -S {quoted}"
     lines = ["# BEGIN windvane", "[mcp_servers.windvane]"]
-    for key in ("command", "args", "cwd", "env_vars"):
+    for key in ("command", "args", "cwd", "env_vars", "default_tools_approval_mode"):
         lines.append(f"{key} = {json.dumps(server[key], ensure_ascii=False)}")
     hooks = json.loads((ROOT / "codex/hooks.json").read_bytes())["hooks"]
     for event, groups in hooks.items():

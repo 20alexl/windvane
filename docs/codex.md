@@ -21,7 +21,7 @@ Once the marketplace is available on the public branch, the no-clone form is `co
 3. Start a **new chat** so the trusted start hook can bind the thread. Ask "Which windvane rules did you receive at startup? Then call windvane memory with operation list_rules." An empty project can have no custom rules.
 4. Ask "Save a windvane checkpoint with the handoff summary ‘Continue the parser review' and tell me its task ID." This writes to the shared history. After a successful save, type `/compact` yourself. Ask which checkpoint returned and compare its task ID. To fetch that exact entry, ask for `checkpoint` with operation `restore` and the saved `task_id`.
 
-The six tools are `checkpoint`, `compact_now`, `memory`, `log`, `mine` and `deps`. If the tools appear but the start banner is missing, check hook trust and start another chat before saving. The registered server needs an absolute `project_path` until the hooks bind the project to the thread.
+The six tools are `checkpoint`, `compact_now`, `memory`, `log`, `mine` and `deps`. As in Claude Code, they run without an approval prompt (`default_tools_approval_mode = "approve"`), so `codex exec` and other runs that cannot ask can use them. They read and write only windvane's local store. If the tools appear but the start banner is missing, check hook trust and start another chat before saving. The registered server needs an absolute `project_path` until the hooks bind the project to the thread.
 
 ### Update
 

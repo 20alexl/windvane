@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Codex runs windvane's tools without asking, as Claude Code does.** Codex asked before every windvane tool call, and runs that cannot ask, such as `codex exec` and app jobs with approvals off, refused them all. The plugin's MCP settings now approve windvane's own tools, which read and write only windvane's local store. All three install routes carry it. Other tools and their approvals are unchanged.
+
 ## 1.0.36 (2026-12-20)
 
 - **A daemon left over from an older install makes way.** The daemon serves the code it started with and only watched its own copy of the package for changes. After an upgrade, or with Claude Code and Codex on different installs, a daemon from the older copy kept answering every session, newer ones included, until its idle timeout. Every client now sends its version. A daemon that answers a client newer than itself stops taking requests and exits once the hook in hand is done, and the next hook starts one from the newer code. Older clients are still served, so two installs at different versions never take turns stopping each other's daemon. A daemon from 1.0.35 or earlier has no such check: it goes at its idle timeout, or stop it once.

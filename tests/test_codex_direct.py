@@ -46,6 +46,8 @@ def _env(tmp_path):
 def test_launcher_serves_the_six_tools(tmp_path):
     spec = json.loads((ROOT / "codex/mcp.json").read_bytes())["mcpServers"]["windvane"]
     assert spec["command"] == "./codex/run_mcp" and not spec.get("args") and spec["cwd"] == "."
+    # As in Claude Code, the tools run without an approval prompt, so unattended runs can use them.
+    assert spec["default_tools_approval_mode"] == "approve"
     runner = ROOT / spec["command"]
     if os.name == "nt":
         command = ["cmd.exe", "/d", "/c", str(runner.with_suffix(".cmd"))]

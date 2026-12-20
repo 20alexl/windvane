@@ -184,6 +184,7 @@ def test_registration_and_manual_fallback_use_the_same_events(project):
                           cwd=ROOT, check=True, capture_output=True, timeout=10)
     manual = proc.stdout.decode("utf-8")
     assert manual.count("[mcp_servers.windvane]") == 1
+    assert 'default_tools_approval_mode = "approve"' in manual
     assert 'args = ["-m", "windvane.codex.mcp"]' in manual
     assert 'env_vars = ["WINDVANE_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "WINDVANE_SEMANTIC"]' in manual
     assert "PLUGIN_ROOT" not in manual

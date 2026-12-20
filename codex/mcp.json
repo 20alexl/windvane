@@ -5,7 +5,8 @@
       "command": "./codex/run_mcp",
       "args": [],
       "cwd": ".",
-      "env_vars": ["WINDVANE_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "WINDVANE_SEMANTIC"]
+      "env_vars": ["WINDVANE_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "WINDVANE_SEMANTIC"],
+      "default_tools_approval_mode": "approve"
     }
   }
 }
