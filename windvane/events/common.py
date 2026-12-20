@@ -1677,6 +1677,8 @@ def _with_pressure(result: str, project_dir: str) -> str:
     site that injects for the main session should, because in an unattended
     /goal loop there are no user prompts and PostToolUse is the only delivery
     point that fires every turn."""
+    if is_codex():
+        return result  # Claude's status line and compaction controls are unavailable here.
     try:
         from windvane import pressure as _cp
         from windvane import stall as _stall

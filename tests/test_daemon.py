@@ -1006,6 +1006,36 @@ def _stop_started(proc) -> None:
     proc.wait(30)
 
 
+def test_codex_tool_events_use_the_warm_client_without_losing_denials(ss, listener, tmp_path, monkeypatch):
+    from windvane import checkpoints, daemon_client
+    from windvane.codex import hooks
+    from windvane.codex.session import session_key
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_bytes(b"[project]\n")
+    ring = checkpoints.register_project_ring(str(project))
+    rule = {"id": "r1", "category": "rule", "content": "Review first",
+            "detector": {"command": "publish", "unattended": "deny"}}
+    (ring / "memory.json").write_bytes(json.dumps({"entries": [rule]}).encode())
+    ss.PORT_FILE.write_bytes(str(listener).encode())
+    with monkeypatch.context() as patch:
+        patch.setenv("WINDVANE_AUTONOMY", "1")
+        patch.setenv("WINDVANE_COMPLIANCE", "1")
+        patch.setattr(daemon_client, "_run_fallback", lambda *_: pytest.fail("unexpected fallback"))
+        data = {"session_id": "thread", "turn_id": "turn", "cwd": str(project), "tool_use_id": "first",
+                "tool_name": "Bash", "tool_input": {"command": "publish docs"}}
+        denied = hooks.handle(dict(data, hook_event_name="PreToolUse"))
+        assert json.loads(denied)["hookSpecificOutput"]["permissionDecision"] == "deny"
+        data.update(tool_use_id="second", tool_input={"command": "python -m pytest"})
+        assert hooks.handle(dict(data, hook_event_name="PostToolUse", tool_response="1 passed")) == ""
+    session = ss.PORT_FILE.parent / "sessions" / f"{session_key('thread')}.json"
+    state = json.loads(session.read_bytes())
+    assert state["codex"]["tools"][0]["outcome"] == "unknown"
+    assert state["compliance"]["matches"][0]["verdict"] == "denied"
+    assert state["last_test_passed"] is None
+
+
 def test_codex_and_claude_share_one_warm_store_but_separate_sessions(ss, listener, tmp_path, monkeypatch):
     from windvane import checkpoints
     from windvane.codex import transport

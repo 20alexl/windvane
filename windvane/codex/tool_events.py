@@ -1,0 +1,111 @@
+"""Normalize the tool hook envelope before handing work to the shared daemon."""
+
+import json
+
+from windvane.codex.completions import completion, shell_outcome
+from windvane.codex.patches import patch_outcome, patch_targets
+from windvane.codex.session import session_key
+from windvane.privacy import clean, redact
+
+
+def _mcp_outcome(data: dict) -> str:
+    item = completion(data.get("transcript_path"), data["tool_use_id"], "McpToolCall", wait=0)
+    response = data.get("tool_response")
+    result = item.get("result")
+    for value in (response, result):
+        if isinstance(value, dict) and (value.get("isError") or value.get("is_error")):
+            return "failure"
+    if item.get("status") == "failed" or item.get("error"):
+        return "failure"
+    if item.get("status") == "completed" or (isinstance(response, dict) and isinstance(response.get("content"), list)):
+        return "success"
+    return "unknown"
+
+
+def _agent_outcome(data: dict) -> str:
+    response = data.get("tool_response")
+    if isinstance(response, str):
+        try:
+            response = json.loads(response)
+        except ValueError:
+            response = None
+    if isinstance(response, dict):
+        if response.get("error"):
+            return "failure"
+        if data["tool_name"] == "collaborationspawn_agent" and response.get("task_name"):
+            return "success"
+        if data["tool_name"] == "collaborationwait_agent" and isinstance(response.get("timed_out"), bool):
+            return "success"
+    item = completion(data.get("transcript_path"), data["tool_use_id"], "CollabAgentToolCall", wait=0)
+    return {"completed": "success", "failed": "failure"}.get(item.get("status"), "unknown")
+
+
+def _plan(args: dict) -> list | None:
+    steps = args.get("plan")
+    if not isinstance(steps, list):
+        return None
+    result = []
+    for row in steps:
+        if (not isinstance(row, dict) or not isinstance(row.get("step"), str)
+                or row.get("status") not in ("pending", "in_progress", "completed")):
+            return None
+        result.append({"step": row["step"][:600], "status": row["status"]})
+    return result
+
+
+def tool_payload(event: str, data: dict) -> dict:
+    name, args = data["tool_name"], data["tool_input"]
+    call, turn = data["tool_use_id"], data["turn_id"]
+    if not isinstance(args, dict) or not all(isinstance(v, str) and v.strip() for v in (name, call, turn)):
+        raise ValueError("Invalid tool event")
+    sid = session_key(data["session_id"])
+    agent = data.get("agent_id")
+    if agent:
+        # Child tool hooks name the parent thread in session_id.
+        sid = session_key(agent)
+    payload = {"session_id": sid, "turn_id": turn, "tool_use_id": call, "tool_name": name,
+               "tool_input": {} if name == "apply_patch" else clean(args),
+               "permission_mode": data.get("permission_mode") or ""}
+    if agent:
+        payload["agent_id"] = agent
+    if name == "Bash":
+        if not isinstance(args.get("command"), str):
+            raise ValueError("Missing shell command")
+        if event == "PostToolUse":
+            # Wait outside the daemon lock. An unflushed result must not
+            # stall every other thread using the same store.
+            item = completion(data.get("transcript_path"), call, "CommandExecution")
+            payload["outcome"] = shell_outcome(item)
+            response = data.get("tool_response")
+            text = redact(response) if isinstance(response, str) else ""
+            payload["tool_response"] = text[-8192:]
+            if payload["outcome"] == "failure":
+                payload["error"] = text[-8192:] or f"Command exited with code {item['exit_code']}"
+    elif name == "apply_patch":
+        command = args.get("command")
+        if not isinstance(command, str):
+            raise ValueError("Missing patch")
+        item = {}
+        if event == "PostToolUse":
+            item = completion(data.get("transcript_path"), call, "FileChange", wait=0)
+            response = data.get("tool_response")
+            payload["outcome"] = patch_outcome(item, response)
+            if payload["outcome"] == "failure":
+                payload["error"] = "Patch failed"
+        # Never send a diff as the proposed contents of any single file.
+        targets = patch_targets(command, data["cwd"], item)
+        payload["targets"] = targets
+        if targets:
+            payload["tool_input"] = {"file_path": next(iter(targets))}
+    elif event == "PostToolUse":
+        if name.startswith("mcp__"):
+            payload["outcome"] = _mcp_outcome(data)
+        elif name.startswith("collaboration"):
+            payload["outcome"] = _agent_outcome(data)
+        elif name == "update_plan":
+            plan = _plan(payload["tool_input"])
+            if plan is not None and data.get("tool_response") == "Plan updated":
+                payload.update(plan=plan, outcome="success")
+            else:
+                payload["outcome"] = "unknown"
+    return payload

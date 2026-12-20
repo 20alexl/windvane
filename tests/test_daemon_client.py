@@ -252,7 +252,11 @@ def test_each_event_waits_inside_its_own_budget(client, tmp_path: Path, monkeypa
             for hook in row["hooks"]:
                 budgets[hook["command"].rsplit(" ", 1)[-1]] = hook["timeout"]
     codex = json.loads((Path(__file__).resolve().parents[1] / "codex" / "hooks.json").read_bytes())
-    budgets["codex_prompt_json"] = codex["hooks"]["UserPromptSubmit"][0]["hooks"][0]["timeout"]
+    for event, name in (("codex_prompt_json", "UserPromptSubmit"), ("codex_pre_tool_json", "PreToolUse"),
+                        ("codex_post_tool_json", "PostToolUse")):
+        budgets[event] = codex["hooks"][name][0]["hooks"][0]["timeout"]
+        assert event in client.DAEMON_EVENTS
+    assert "codex_pre_tool_json" in client.GUARDS
     waits = {}
 
     class Sock:

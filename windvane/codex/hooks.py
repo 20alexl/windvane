@@ -22,8 +22,11 @@ _EVENTS = {
     "PreCompact": "codex_pre_compact_json",
     "PostCompact": "codex_post_compact_json",
     "SubagentStart": "codex_subagent_start_json",
+    "PostToolUse": "codex_post_tool_json",
+    "PreToolUse": "codex_pre_tool_json",
 }
-_CONTEXT = {"SessionStart", "UserPromptSubmit", "SubagentStart"}
+_TOOL_EVENTS = {"PreToolUse", "PostToolUse"}
+_CONTEXT = {"SessionStart", "UserPromptSubmit", "SubagentStart"} | _TOOL_EVENTS
 _CONTEXT_LIMIT = 12000
 
 
@@ -38,6 +41,10 @@ def _field(data: dict, key: str, default: str = "") -> str:
 
 def _payload(event: str, data: dict) -> dict:
     """Forward only fields the handler uses. Never parse a rollout as a Claude transcript."""
+    if event in _TOOL_EVENTS:
+        from windvane.codex.tool_events import tool_payload
+
+        return tool_payload(event, data)
     payload = {"session_id": session_key(data["session_id"])}
     if event == "SessionStart":
         source = data["source"]
@@ -69,13 +76,15 @@ def _payload(event: str, data: dict) -> dict:
 
 
 def _context(event: str, output: str) -> str:
-    """Only matching context may cross back. Never request another turn or stop compaction."""
+    """Only matching context and explicit pre-call denials may cross back."""
     if event not in _CONTEXT or not output.strip():
         return ""
     block = json.loads(output)["hookSpecificOutput"]
     if block.get("hookEventName") != event:
         return ""
-    text = redact(_field(block, "additionalContext"))
+    deny = event == "PreToolUse" and block.get("permissionDecision") == "deny"
+    field = "permissionDecisionReason" if deny else "additionalContext"
+    text = redact(_field(block, field))
     if not text:
         return ""
     try:
@@ -90,12 +99,15 @@ def _context(event: str, output: str) -> str:
         else:
             tail = min(960, limit // 4)
             text = text[:limit - len(marker) - tail] + marker + text[-tail:]
-    return json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
+    answer = {"hookEventName": event, field: text}
+    if deny:
+        answer["permissionDecision"] = "deny"
+    return json.dumps({"hookSpecificOutput": answer})
 
 
 def handle(data: dict) -> str:
     event = data["hook_event_name"]
-    if event not in _EVENTS or (data.get("agent_id") and event != "SubagentStart"):
+    if event not in _EVENTS or (data.get("agent_id") and event not in _TOOL_EVENTS and event != "SubagentStart"):
         return ""
     cwd = Path(_field(data, "cwd"))
     if not cwd.is_absolute() or not cwd.is_dir():

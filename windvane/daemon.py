@@ -160,6 +160,8 @@ _HOOK_EVENTS = {
     "bash_json",
     "prompt_json",
     "codex_prompt_json",
+    "codex_post_tool_json",
+    "codex_pre_tool_json",
     "pre_read_json",
     "tool_failure_json",
     "post_batch_json",

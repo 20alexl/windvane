@@ -71,6 +71,8 @@ def test_plugin_commands_run_from_project_with_spaces(project):
             args = shlex.split(action[key])
             assert args[1:4] == ["-I", "-S", "-c"]
         data = _data(project, event, source="startup", prompt="Read the file", turn_id="turn", trigger="manual")
+        if event in ("PreToolUse", "PostToolUse"):
+            data.update(tool_use_id="exec-config", tool_name="Bash", tool_input={"command": "echo test"})
         if event == "SubagentStart":
             data["agent_id"] = "child"
         proc = subprocess.run([sys.executable, *args[1:]], cwd=project, capture_output=True, timeout=10,
@@ -82,6 +84,7 @@ def test_plugin_commands_run_from_project_with_spaces(project):
             assert event in ("UserPromptSubmit", "SubagentStart")
             _context(proc.stdout, event)
     assert _state()["run"]["end_reason"] == "other"
+    assert _state()["codex"]["tools"][-1]["outcome"] == "unknown"
 
 
 @pytest.mark.parametrize("key", ["command", "commandWindows"])
