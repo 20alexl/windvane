@@ -442,7 +442,12 @@ def _run_mining(project_path: str, mode: str, windvane_storage_dir: str):
         # consumes the index, so there is nothing useful to continue with.
         from windvane.mining.session_index import build_project_index
 
-        index = build_project_index(project_path, windvane_storage_dir)
+        if mode == "codex":
+            from windvane.codex.history import refresh_index
+
+            index, batch = refresh_index(project_path, Path(windvane_storage_dir))
+        else:
+            index = build_project_index(project_path, windvane_storage_dir)
 
         if not index:
             _write_status(
@@ -463,7 +468,7 @@ def _run_mining(project_path: str, mode: str, windvane_storage_dir: str):
         # too: extraction skips already-seen sessions and re-extracts grown
         # ones, so mid-session runs only pay for the active session's tail.
         extraction_count = 0
-        if mode in ("post_session", "bootstrap", "full", "live"):
+        if mode in ("post_session", "bootstrap", "full", "live") or (mode == "codex" and batch.sessions):
             _phase_status("extracting", sessions_indexed=sessions_count)
             try:
                 from windvane.mining.extractors import run_extraction_pipeline
@@ -473,7 +478,7 @@ def _run_mining(project_path: str, mode: str, windvane_storage_dir: str):
                 # session-end run takes every one.
                 extraction_count = run_extraction_pipeline(
                     project_path,
-                    index,
+                    batch if mode == "codex" else index,
                     windvane_storage_dir,
                     min_growth=LIVE_MIN_GROWTH if mode == "live" else 1,
                     growth_fraction=LIVE_GROWTH_FRACTION if mode == "live" else 0.0,
@@ -523,7 +528,7 @@ def _run_mining(project_path: str, mode: str, windvane_storage_dir: str):
         # Phase 4: Pattern detection -- run every session end so the session-start
         # "recurring errors / struggles" banner stays current instead of frozen at
         # the one-time bootstrap (cheap: aggregates the already-built index)
-        if mode in ("post_session", "bootstrap", "full"):
+        if mode in ("post_session", "bootstrap", "full") or (mode == "codex" and batch.sessions):
             _phase_status("patterns")
             try:
                 from windvane.mining.patterns import detect_all_patterns

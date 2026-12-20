@@ -308,7 +308,11 @@ def _hook_stop(project_dir: str) -> None:
         # Live freshness tick: debounced incremental mine so search,
         # extractions, and code indexes track the session as it runs
         # instead of waiting for SessionEnd.
-        if not c.is_codex():
+        if c.is_codex():
+            from windvane.codex.history import refresh
+
+            refresh(project_dir)
+        else:
             _maybe_live_mine(project_dir)
     except Exception:
         pass
@@ -450,6 +454,9 @@ def _hook_session_end(project_dir: str) -> None:
 
         mark_session_ended()
         if c.is_codex():
+            from windvane.codex.history import refresh
+
+            refresh(project_dir, final=True)
             return
 
         # The end summary (kept for a caller that prints it; Claude Code

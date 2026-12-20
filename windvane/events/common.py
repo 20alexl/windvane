@@ -1635,7 +1635,12 @@ def _find_patterns_report(project_dir: str) -> dict:
             if info:
                 p = storage / "projects" / info["hash"] / "patterns.json"
                 if p.exists():
-                    return json.loads(p.read_text(encoding="utf-8"))
+                    report = json.loads(p.read_text(encoding="utf-8"))
+                    if is_codex():
+                        from windvane.codex.history import validated_patterns
+
+                        return validated_patterns(p.parent, report, _normalize_path(project_dir), check)
+                    return report
             parent = _normalize_path(str(Path(check).parent))
             if parent == check:
                 break

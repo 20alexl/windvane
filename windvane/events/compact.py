@@ -121,6 +121,9 @@ def _hook_pre_compact(project_dir: str) -> None:
             save_state(live)
 
         if c.is_codex():
+            from windvane.codex.history import refresh
+
+            refresh(project_dir, final=True)
             return
 
         # Compaction is the one point where mid-session mining pays off: the

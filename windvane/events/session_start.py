@@ -339,7 +339,17 @@ def _hook_session_start(project_dir: str) -> None:
             else:
                 lines.extend(_format_restored_context(restored))
 
-        if not codex:
+        if codex:
+            from windvane.codex import history
+
+            deferred = _is_hub(work_project)
+            state = load_state()
+            state["patterns_deferred"] = deferred
+            save_state(state)
+            if not deferred:
+                lines.extend(history.orientation(work_project, c._session_id))
+            history.refresh(project_dir)
+        else:
             lines.extend(_last_session_lines(project_dir, work_project, resume_files, str(source or "startup")))
         lines.extend(_damaged_memory_lines(work_project))
         # A project of this folder's name whose folder is gone still holds
