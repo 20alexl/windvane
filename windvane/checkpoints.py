@@ -115,19 +115,18 @@ def session_id() -> str:
     return os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
 
 
-def _ring_root(directory: Path) -> Path:
-    """Resolve per call. A warm guard serves both hosts from the same store."""
-    try:
-        sid = _hook_attr("_session_id")
-    except AttributeError:
-        sid = ""
-    if str(sid or "").endswith("-codex"):
-        return directory / "codex"
-    return directory
+def session_host(sid: str) -> str:
+    """Codex session keys carry a suffix. Older records belong to Claude Code."""
+    return "codex" if str(sid or "").endswith("-codex") else "claude"
 
 
-def task_file_path(directory: Path, task_id: str) -> Path:
-    return _ring_root(directory) / f"{task_id}.json"
+def checkpoint_host(entry: dict) -> str:
+    return entry.get("host") or session_host(entry.get("session_id", ""))
+
+
+def _show_hosts(history: list) -> bool:
+    # Keep the original Claude-only text, including for pre-port stores.
+    return session_host(session_id()) == "codex" or any(checkpoint_host(h) == "codex" for h in history)
 
 
 def _headline(task: str, step: str, limit: int = 120) -> str:
@@ -379,6 +378,7 @@ def write_handoff(
     handoff.update(clean(handoff))
     handoff.setdefault("created", time.time())
     handoff.setdefault("kind", "auto")
+    handoff.setdefault("host", checkpoint_host(handoff))
     report: dict = {"skipped": False, "appended": [], "promoted": [], "unread": []}
     if is_trivial_auto(handoff):
         report["skipped"] = True
@@ -386,11 +386,10 @@ def write_handoff(
     for d in target_dirs:
         if d is None:
             continue
-        root = _ring_root(d)
         try:
-            with atomic.locked(root / HISTORY_FILENAME, wait=wait, must_land=must_land):
-                history = _load_history(root, for_write=True)
-                latest = atomic.read_json(root / LATEST_FILENAME)
+            with atomic.locked(d / HISTORY_FILENAME, wait=wait, must_land=must_land):
+                history = _load_history(d, for_write=True)
+                latest = atomic.read_json(d / LATEST_FILENAME)
                 history_changed = False
                 # Seed the history from a single-slot record written before the ring
                 # existed, so nothing that was there is silently dropped.
@@ -405,10 +404,10 @@ def write_handoff(
                     history = history[-history_limit:]
                     history_changed = True
                 if history_changed:
-                    _atomic_write(root / HISTORY_FILENAME, {"handoffs": history})
+                    _atomic_write(d / HISTORY_FILENAME, {"handoffs": history})
                     report["appended"].append(str(d))
                 if _should_promote(handoff, latest, stale_hours=stale_hours):
-                    _atomic_write(root / LATEST_FILENAME, handoff)
+                    _atomic_write(d / LATEST_FILENAME, handoff)
                     report["promoted"].append(str(d))
         except OSError:
             report["unread"].append(str(d))
@@ -426,6 +425,7 @@ def replace_handoff(entry: dict, target_dirs: Sequence[Optional[Path]]) -> dict:
     from windvane.privacy import clean
 
     entry.update(clean(entry))
+    entry.setdefault("host", checkpoint_host(entry))
     report: dict = {"replaced": [], "promoted": [], "task_file": "", "unread": []}
     tid = str(entry.get("task_id") or "")
     if not tid:
@@ -433,29 +433,28 @@ def replace_handoff(entry: dict, target_dirs: Sequence[Optional[Path]]) -> dict:
     for d in target_dirs:
         if d is None:
             continue
-        root = _ring_root(d)
         try:
-            with atomic.locked(root / HISTORY_FILENAME):
-                history = _load_history(root, for_write=True)
-                ptr = atomic.read_json(root / LATEST_FILENAME)
+            with atomic.locked(d / HISTORY_FILENAME):
+                history = _load_history(d, for_write=True)
+                ptr = atomic.read_json(d / LATEST_FILENAME)
                 at = [i for i, h in enumerate(history) if str((h or {}).get("task_id") or "") == tid]
                 if at:
                     history[at[-1]] = entry
-                    _atomic_write(root / HISTORY_FILENAME, {"handoffs": history})
+                    _atomic_write(d / HISTORY_FILENAME, {"handoffs": history})
                     report["replaced"].append(str(d))
                 if ptr and str(ptr.get("task_id") or "") == tid:
-                    _atomic_write(root / LATEST_FILENAME, entry)
+                    _atomic_write(d / LATEST_FILENAME, entry)
                     report["promoted"].append(str(d))
         except OSError:
             report["unread"].append(str(d))
     try:
-        task_file = task_file_path(global_ring_dir(), tid)
+        task_file = global_ring_dir() / f"{tid}.json"
         with atomic.locked(task_file):
             data = _read_json(task_file)
             if data:
                 for k in ("task_description", "current_step", "completed_steps", "pending_steps", "files_involved",
                           "key_decisions", "handoff_summary", "handoff_context_needed", "handoff_warnings",
-                          "metadata", "commit"):
+                          "metadata", "commit", "host"):
                     if k in entry:
                         data[k] = entry[k]
                 _atomic_write(task_file, data)
@@ -479,9 +478,6 @@ def prune_task_files(storage: Path, keep_days: int = TASK_FILE_KEEP_DAYS) -> lis
         (storage / "projects").glob("*/" + LATEST_FILENAME)
     )
     ring_files += [ck / HISTORY_FILENAME, ck / LATEST_FILENAME]
-    for name in (HISTORY_FILENAME, LATEST_FILENAME):
-        ring_files.extend((storage / "projects").glob("*/codex/" + name))
-        ring_files.append(ck / "codex" / name)
     for rf in ring_files:
         data = _read_json(rf)
         if isinstance(data, dict) and "handoffs" in data:
@@ -493,7 +489,7 @@ def prune_task_files(storage: Path, keep_days: int = TASK_FILE_KEEP_DAYS) -> lis
                 referenced.add(str(h["task_id"]))
     cutoff = time.time() - keep_days * 86400
     removed = []
-    for f in sorted([*ck.glob("task_*.json"), *(ck / "codex").glob("task_*.json")]):
+    for f in sorted(ck.glob("task_*.json")):
         try:
             if f.stem in referenced or f.stat().st_mtime >= cutoff:
                 continue
@@ -505,24 +501,28 @@ def prune_task_files(storage: Path, keep_days: int = TASK_FILE_KEEP_DAYS) -> lis
     return removed
 
 
+def _record_key(h: dict) -> tuple:
+    # Simultaneous saves can have identical timestamps and opening lines.
+    return (h.get("session_id"), h.get("task_id"), round(_created_ts(h), 3), (h.get("summary") or "")[:80])
+
+
 def read_history(candidate: Sequence[Optional[Path]], *, limit: Optional[int] = DEFAULT_HISTORY_LIMIT) -> list:
     """The merged history of the candidate rings, newest first, deduplicated
-    by (time, summary opening); each ring's ``latest`` pointer is folded in.
+    by session, task, time and summary opening; each ring's ``latest`` pointer is folded in.
     ``limit`` None keeps every record."""
     seen = set()
     out = []
     for d in candidate:
         if d is None:
             continue
-        root = _ring_root(d)
-        entries = list(_load_history(root))
-        ptr = _read_json(root / LATEST_FILENAME)
+        entries = list(_load_history(d))
+        ptr = _read_json(d / LATEST_FILENAME)
         if ptr:
             entries.append(ptr)
         for h in entries:
             if not h:
                 continue
-            key = (round(_created_ts(h), 3), (h.get("summary") or "")[:80])
+            key = _record_key(h)
             if key in seen:
                 continue
             seen.add(key)
@@ -551,18 +551,14 @@ def read_latest(candidate: Sequence[Optional[Path]], *, max_age_hours: Optional[
 
 
 def read_ordered(candidate: Sequence[Optional[Path]], *, limit: int = DEFAULT_HISTORY_LIMIT) -> list:
-    """The history for listing and index access: the record a restore
-    returns first (index 0), then the rest newest first."""
+    """List the project's preferred record first and the rest newest first."""
     hist = read_history(candidate, limit=limit)
     latest = read_latest(candidate)
     if not latest:
         return hist
 
-    def _key(h: dict):
-        return (round(_created_ts(h), 3), (h.get("summary") or "")[:80])
-
-    lk = _key(latest)
-    return ([latest] + [h for h in hist if _key(h) != lk])[:limit]
+    lk = _record_key(latest)
+    return ([latest] + [h for h in hist if _record_key(h) != lk])[:limit]
 
 
 def get_by_index(candidate: Sequence[Optional[Path]], index: int, *, limit: int = DEFAULT_HISTORY_LIMIT) -> Optional[dict]:
@@ -654,8 +650,10 @@ class ContextGuard:
             handoff_warnings=list(handoff_warnings or []),
         )
         self._current_checkpoint = checkpoint
-        checkpoint_file = task_file_path(self.storage_dir, task_id)
+        checkpoint_file = self.storage_dir / f"{task_id}.json"
+        sid = session_id()
         checkpoint_data = {
+            "host": session_host(sid),
             "task_id": checkpoint.task_id,
             "task_description": checkpoint.task_description,
             "current_step": checkpoint.current_step,
@@ -695,7 +693,6 @@ class ContextGuard:
         ring["created"] = checkpoint.timestamp
         if project_path:
             ring["project_path"] = project_path
-        sid = session_id()
         if sid:
             ring["session_id"] = sid
         ring["summary"] = handoff_summary or task_description
@@ -787,10 +784,11 @@ class ContextGuard:
             suggestions=suggestions,
         )
 
-    def restore_checkpoint(self, task_id: Optional[str] = None, project_path: Optional[str] = None, index: int = 0) -> Response:
-        """Restore task state. With no ``task_id``: this session's newest
-        deliberate checkpoint on the live branch, else the scope's newest
-        deliberate one; ``index > 0`` reaches an older ring record."""
+    def restore_checkpoint(
+        self, task_id: Optional[str] = None, project_path: Optional[str] = None, index: Optional[int] = None,
+    ) -> Response:
+        """Prefer this session's live checkpoint or draft before the project
+        fallback. An explicit ID or list index selects that record directly."""
         work_log = WorkLog()
         work_log.what_i_tried.append("restoring checkpoint")
         data = None
@@ -798,15 +796,15 @@ class ContextGuard:
         if not task_id:
             try:
                 dirs = candidate_dirs(project_path or "")
-                if index and index > 0:
+                if index is not None:
                     data = get_by_index(dirs, index)
                 else:
                     try:
                         from windvane import transcript as _tc
 
                         sid = session_id()
-                        tp = _tc.transcript_for_session(sid) if sid else None
-                        data, rewound = _hook_attr("_own_session_checkpoint")(dirs, sid, str(tp or ""))
+                        tp = _tc.transcript_for_session(sid) if sid and session_host(sid) == "claude" else None
+                        data, rewound = _hook_attr("_session_restore")(dirs, sid, str(tp or ""), project_path or "")
                     except Exception:
                         data, rewound = None, []
                     if data is None:
@@ -815,7 +813,7 @@ class ContextGuard:
                 data = None
 
         # An explicit index addresses the ring only, never the legacy file.
-        if data is None and index and index > 0:
+        if data is None and not task_id and index is not None:
             return Response(
                 status="not_found",
                 confidence="high",
@@ -823,16 +821,20 @@ class ContextGuard:
                 work_log=work_log,
             )
 
+        if task_id and not (self.storage_dir / f"{task_id}.json").is_file():
+            # A task file can be missing while the ring still has the full record.
+            data = next((h for h in read_history(candidate_dirs(project_path or ""), limit=None)
+                         if h.get("task_id") == task_id), None)
         if data is None:
             checkpoint_file = None
             if task_id:
-                checkpoint_file = task_file_path(self.storage_dir, task_id)
+                checkpoint_file = self.storage_dir / f"{task_id}.json"
             elif project_path:
                 pdir = project_ring_dir(project_path)
-                if pdir is not None and (_ring_root(pdir) / "latest_checkpoint.json").exists():
-                    checkpoint_file = _ring_root(pdir) / "latest_checkpoint.json"
+                if pdir is not None and (pdir / "latest_checkpoint.json").exists():
+                    checkpoint_file = pdir / "latest_checkpoint.json"
             if not checkpoint_file:
-                checkpoint_file = _ring_root(self.storage_dir) / "latest_checkpoint.json"
+                checkpoint_file = self.storage_dir / "latest_checkpoint.json"
             if not checkpoint_file.exists():
                 return Response(
                     status="not_found",
@@ -875,6 +877,8 @@ class ContextGuard:
         _has_task_state = bool(data.get("task_description") or data.get("current_step") or _completed)
         headline = data.get("task_description") or data.get("summary", "Unknown")
         summary_lines = [f"**{'Task' if _has_task_state else 'Handoff'}:** {headline}"]
+        if checkpoint_host(data) == "codex" or _show_hosts(read_history(candidate_dirs(project_path or ""))):
+            summary_lines.append(f"**Host:** {checkpoint_host(data)}")
         if _from:
             summary_lines.append(f"**From:** {_from} · {age_hours:.1f}h ago")
         if data.get("goal"):
@@ -921,7 +925,7 @@ class ContextGuard:
             )
         # The record's fields already rendered above are left out of the
         # data dump, so the model reads each once.
-        _shown = {"task_description", "current_step", "handoff_warnings", "warnings"}
+        _shown = {"host", "task_description", "current_step", "handoff_warnings", "warnings"}
         if _note_shown or handoff_summary == headline:
             _shown |= {"handoff_summary", "summary"}
         return Response(
@@ -935,7 +939,7 @@ class ContextGuard:
         )
 
     def list_checkpoints(self, project_path: str = "") -> Response:
-        """The ring, index 0 first (what restore returns), then newest first,
+        """The ring, index 0 first (the project's pick), then newest first,
         with age, kind and a summary; ``restore`` with ``index=N`` reaches one."""
         work_log = WorkLog()
         work_log.what_i_tried.append("listing checkpoints")
@@ -946,6 +950,7 @@ class ContextGuard:
         if not hist:
             return Response(status="not_found", confidence="high", reasoning="No checkpoints recorded yet", work_log=work_log)
         items = []
+        labelled = _show_hosts(hist)
         for i, h in enumerate(hist):
             age_h = (time.time() - _created_ts(h)) / 3600
             kind = h.get("kind", "auto")
@@ -953,6 +958,8 @@ class ContextGuard:
             # The ring merges the project's own records with its ancestors'
             # and descendants', so each line names its project.
             where = Path(str(h.get("project_path") or "")).name
+            if labelled:
+                kind += f", {checkpoint_host(h)}"
             items.append(f"[{i}] ({kind}, {age_h:.0f}h{', ' + where if where else ''}) {summary}")
         return Response(
             status="success",

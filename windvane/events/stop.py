@@ -177,6 +177,14 @@ def _hook_stop(project_dir: str) -> None:
             last_message = data.get("last_assistant_message", "")
 
             state = load_state()
+            if c.is_codex():
+                facts = state.setdefault("codex", {})
+                turn = data.get("turn_id")
+                if turn and turn == facts.get("stop_turn"):
+                    return
+                facts["stop_turn"] = turn
+                facts["last_reply"] = last_message
+                save_state(state)
             files_edited = state.get("files_edited_this_session", [])
 
             # A subagent's stop must not write the parent project's ring:
@@ -282,7 +290,8 @@ def _hook_stop(project_dir: str) -> None:
         # Live freshness tick: debounced incremental mine so search,
         # extractions, and code indexes track the session as it runs
         # instead of waiting for SessionEnd.
-        _maybe_live_mine(project_dir)
+        if not c.is_codex():
+            _maybe_live_mine(project_dir)
     except Exception:
         pass
 
@@ -422,6 +431,8 @@ def _hook_session_end(project_dir: str) -> None:
             pass
 
         mark_session_ended()
+        if c.is_codex():
+            return
 
         # The end summary (kept for a caller that prints it; Claude Code
         # shows SessionEnd output to nobody).

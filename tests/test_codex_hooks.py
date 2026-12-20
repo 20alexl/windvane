@@ -1,0 +1,223 @@
+"""Synthetic Codex command events. Live payload capture is a separate compatibility check."""
+
+import io
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import time
+
+import pytest
+
+from windvane import checkpoints as ck, daemon_client
+from windvane.codex import hooks
+from windvane.codex.session import request_for, session_key
+from windvane.events import common
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    project = tmp_path / "test project"
+    project.mkdir()
+    (project / "pyproject.toml").write_bytes(b"[project]\n")
+    with monkeypatch.context() as patch:
+        patch.setenv("WINDVANE_DIR", str(tmp_path / "test store"))
+        patch.setenv("WINDVANE_NO_DAEMON", "1")
+        patch.setenv("WINDVANE_LIVE_MINE", "0")
+        patch.setenv("WINDVANE_DEFAULT_RULES", "0")
+        patch.delenv("WINDVANE_RESULT_BUDGET", raising=False)
+        patch.setenv("PLUGIN_ROOT", str(ROOT))
+        patch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+        patch.setenv("CLAUDE_CODE_SESSION_ID", "ambient")
+        patch.setattr(common, "_session_id", "")
+        patch.chdir(tmp_path)
+        yield project
+
+
+def _data(project, event, **kwargs):
+    return dict(hook_event_name=event, cwd=str(project), session_id="main", transcript_path=None, **kwargs)
+
+
+def _run(project, event, **kwargs):
+    return hooks.handle(_data(project, event, **kwargs))
+
+
+def _state():
+    with ck.session_scope(session_key("main")):
+        return common.load_state()
+
+
+def _context(output, event):
+    body = json.loads(output)
+    assert list(body) == ["hookSpecificOutput"]
+    block = body["hookSpecificOutput"]
+    assert block["hookEventName"] == event
+    return block["additionalContext"]
+
+
+def test_plugin_commands_run_from_project_with_spaces(project):
+    config = json.loads((ROOT / "codex" / "hooks.json").read_bytes())["hooks"]
+    assert set(config) == set(hooks._EVENTS)
+    for event, groups in config.items():
+        [group] = groups
+        [action] = group["hooks"]
+        assert action["type"] == "command" and "matcher" not in group
+        for key in ("command", "commandWindows"):
+            args = shlex.split(action[key])
+            assert args[1:4] == ["-I", "-S", "-c"]
+        data = _data(project, event, source="startup", prompt="Read the file", turn_id="turn", trigger="manual")
+        if event == "SubagentStart":
+            data["agent_id"] = "child"
+        proc = subprocess.run([sys.executable, *args[1:]], cwd=project, capture_output=True, timeout=10,
+                              input=json.dumps(data).encode())
+        assert proc.returncode == 0 and not proc.stderr
+        if event == "SessionStart":
+            assert "windvane session started" in _context(proc.stdout, event)
+        elif proc.stdout:
+            assert event in ("UserPromptSubmit", "SubagentStart")
+            _context(proc.stdout, event)
+    assert _state()["run"]["end_reason"] == "other"
+
+
+def test_resume_stop_and_fresh_boundaries(project):
+    start = _data(project, "SessionStart", source="startup")
+    start["transcript_path"] = str(project / "rollout.jsonl")
+    text = _context(hooks.handle(start), "SessionStart")
+    assert "statusLine" not in text and "/windvane" not in text
+    assert _state()["run"]["codex_transcript_path"] == start["transcript_path"]
+    req = request_for("checkpoint", {}, {"threadId": "main"})
+    assert Path(req["env"]["CLAUDE_PROJECT_DIR"]).resolve() == project.resolve()
+    assert req["env"]["CLAUDE_CODE_SESSION_ID"] == session_key("main")
+    for _ in range(2):
+        _run(project, "UserPromptSubmit", turn_id="a", prompt="Write tests. password=example-value-1234")
+        assert not _run(project, "Stop", turn_id="a", last_assistant_message="Tests ready. password=private-value-1234")
+    state = _state()
+    assert state["prompts_this_session"] == 1 and state["pressure"]["stops_total"] == 1
+    assert "Tests ready" in state["codex"]["last_reply"]
+    assert "example-value" not in str(state) and "private-value" not in str(state)
+    _run(project, "SessionStart", source="resume")
+    assert _state()["prompts_this_session"] == 1
+    assert not _run(project, "Stop", turn_id="b", last_assistant_message=None, stop_hook_active=True)
+    assert not _run(project, "SessionEnd", reason="other")
+    assert _state()["run"]["end_reason"] == "other"
+    for boundary in ("clear", "fork"):
+        _run(project, "SessionStart", source=boundary)
+        assert _state()["prompts_this_session"] == 0 and "codex" not in _state()
+        _run(project, "UserPromptSubmit", turn_id="a", prompt="Start again")
+        assert _state()["prompts_this_session"] == 1
+    assert os.environ["CLAUDE_CODE_SESSION_ID"] == "ambient"
+    assert os.environ["CLAUDE_PROJECT_DIR"] == str(project.parent)
+    assert not (Path(os.environ["WINDVANE_DIR"]) / "sessions" / "ambient.json").exists()
+
+
+def test_compact_and_child_restore_rules_and_the_parents_own_save(project):
+    ring = ck.register_project_ring(str(project))
+    rule = "Check the migration before changing the schema."
+    (project / "CLAUDE.md").write_bytes(rule.encode())
+    entries = [{"id": "r1", "category": "rule", "content": rule, "created_at": time.time(), "relevance": 9}]
+    (ring / "memory.json").write_bytes(json.dumps({"entries": entries}).encode())
+    start = _context(_run(project, "SessionStart", source="startup"), "SessionStart")
+    assert rule in start
+    for sid, title in ((session_key("main"), "Parent work"), ("other", "Unrelated work")):
+        with ck.session_scope(sid):
+            ck.ContextGuard().save_checkpoint(title, "Run checks", [], ["Run checks"], [], project_path=str(project))
+    assert not _run(project, "PreCompact", trigger="manual")
+    assert not _run(project, "PostCompact", trigger="manual")
+    banner = _context(_run(project, "SessionStart", source="compact"), "SessionStart")
+    assert "Parent work" in banner and rule in banner and "Unrelated work" not in banner
+    before = _state()
+    child = _context(_run(project, "SubagentStart", agent_id="child", agent_type="worker"), "SubagentStart")
+    assert "Parent work" in child and rule in child and "Unrelated work" not in child
+    assert not _run(project, "Stop", agent_id="child", last_assistant_message="Child only")
+    assert _state() == before and Path.cwd() == project.parent
+    assert not (Path(os.environ["WINDVANE_DIR"]) / "sessions" / "child.json").exists()
+
+
+def test_no_checkpoint_or_other_sessions_save_after_empty_compaction(project):
+    with ck.session_scope("another"):
+        ck.ContextGuard().save_checkpoint("Other session", "Run checks", [], [], [], project_path=str(project))
+    banner = _context(_run(project, "SessionStart", source="compact"), "SessionStart")
+    assert "Other session" not in banner
+    assert not _run(project, "SubagentStart", agent_id="child")
+
+
+@pytest.mark.parametrize("bad", [b"{", b"null", b"[]", b"{}", b'{"hook_event_name":"SessionStart"}',
+                                 b'{"hook_event_name":"unknown"}'])
+def test_invalid_stdin_is_silent(project, monkeypatch, capsys, bad):
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(bad)))
+        hooks.main()
+    assert capsys.readouterr().out == ""
+    assert not Path(os.environ["WINDVANE_DIR"]).exists()
+
+
+def test_invalid_identity_and_interrupted_dispatch_are_silent(project, monkeypatch, capsys):
+    def broken(*args):
+        print("partial response")
+        raise TimeoutError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(daemon_client, "dispatch", broken)
+        for sid in (None, "", 1, "main"):
+            event = _data(project, "SessionStart", source="startup")
+            event["session_id"] = sid
+            patch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(event).encode())))
+            hooks.main()
+    assert capsys.readouterr().out == ""
+    assert os.environ["CLAUDE_CODE_SESSION_ID"] == "ambient"
+
+
+def test_prompt_uses_client_and_lost_reply_is_not_replayed(project, monkeypatch):
+    seen = []
+
+    def sent(event, raw):
+        seen.append((event, json.loads(raw)["session_id"]))
+        return True  # sent but no reply
+
+    with monkeypatch.context() as patch:
+        patch.setattr(daemon_client, "_try_daemon", sent)
+        assert _run(project, "UserPromptSubmit", prompt="Check it") == ""
+    assert seen == [("codex_prompt_json", session_key("main"))]
+    assert not Path(os.environ["WINDVANE_DIR"]).exists()
+
+
+def test_only_bounded_redacted_context_can_leave_the_hook(project, monkeypatch):
+    def noisy(*args):
+        print(json.dumps({"decision": "block", "continue": False, "hookSpecificOutput": {
+            "hookEventName": "SessionStart", "additionalContext": "password=private-value-1234 " + "x" * 20000,
+        }}))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(daemon_client, "dispatch", noisy)
+        text = _context(_run(project, "SessionStart", source="startup"), "SessionStart")
+        assert len(text) <= hooks._CONTEXT_LIMIT and "private-value" not in text
+        patch.setenv("WINDVANE_RESULT_BUDGET", "64")
+        assert len(_context(_run(project, "SessionStart", source="startup"), "SessionStart")) <= 64
+        assert not _run(project, "UserPromptSubmit", prompt="Check")
+        assert not _run(project, "Stop", last_assistant_message="Done")
+        assert not _run(project, "PreCompact", trigger="auto")
+
+
+def test_seed_rules_without_creating_claude_files(project, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setenv("WINDVANE_DEFAULT_RULES", "1")
+        patch.setenv("WINDVANE_STRUCTURE", "1")
+        text = _context(_run(project, "SessionStart", source="startup"), "SessionStart")
+    assert "Rules seeded" in text and "Rules (" in text
+    assert not (project / "CLAUDE.md").exists()
+
+
+def test_first_prompt_recovers_when_start_was_missed(project):
+    with ck.session_scope("sibling"):
+        common.mark_session_started(str(project))
+    first = _run(project, "UserPromptSubmit", turn_id="t", prompt="Recover the project")
+    assert "auto-started" in _context(first, "UserPromptSubmit")
+    assert _state()["codex"]["first_prompt"] == "Recover the project"
+    assert _state()["prompts_this_session"] == 1
+    assert not _run(project, "UserPromptSubmit", turn_id="t", prompt="Recover the project")
+    assert _state()["prompts_this_session"] == 1

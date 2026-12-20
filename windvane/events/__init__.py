@@ -58,6 +58,8 @@ if sys.argv[:1] == ["-m"] and sys.path and not getattr(sys.flags, "safe_path", F
 EVENTS = {
     "session_start_json": ("session_start", "_hook_session_start"),
     "prompt_json": ("prompt", "_hook_prompt"),
+    "codex_prompt_json": ("prompt", "_hook_prompt"),
+    "codex_subagent_start_json": ("session_start", "_hook_codex_subagent_start"),
     "pre_edit_json": ("pre_tool", "_hook_pre_edit"),
     "pre_read_json": ("pre_tool", "_hook_pre_read"),
     "pre_bash_json": ("pre_tool", "_hook_pre_bash"),

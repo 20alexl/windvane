@@ -42,7 +42,7 @@ def _pack_lines(project_dir: str) -> list:
     try:
         from windvane import rules as _rules
 
-        return list(_rules.run_at_session_start(project_dir) or [])
+        return list(_rules.run_at_session_start(project_dir, scaffold=not c.is_codex()) or [])
     except Exception:
         return []
 
@@ -204,6 +204,15 @@ def _last_session_lines(project_dir: str, work_project: str, resume_files: list,
     return lines
 
 
+def _hook_codex_subagent_start(project_dir: str) -> None:
+    """Give the child the parent's brief without starting another parent session."""
+    from windvane import brief
+
+    data = json.loads(_read_stdin_with_timeout(0.5))
+    context = brief.build(project_dir, c._session_id, checkpoint=True, call=data["agent_id"])
+    c.emit_context("SubagentStart", brief.render(context))
+
+
 def _hook_session_start(project_dir: str) -> None:
     """SessionStart: start the session, the daemon, and print the
     orientation banner (rules, mistakes, restored checkpoint, last session,
@@ -219,12 +228,13 @@ def _hook_session_start(project_dir: str) -> None:
             _perm = str(data.get("permission_mode", "") or "")
             _transcript = str(data.get("transcript_path", "") or "")
 
+        codex = c.is_codex()
         # Capture the resuming session's OWN edited files BEFORE
         # mark_session_started wipes the per-session list below. They are
         # the only concurrency-safe signal for which sub-project this
         # session is about -- the pooled "last session" may belong to a
         # different concurrent session in a different project.
-        work_project, resume_files = _banner_work_project(project_dir, source, _transcript)
+        work_project, resume_files = _banner_work_project(project_dir, source, "" if codex else _transcript)
 
         mark_session_started(
             project_dir,
@@ -249,7 +259,7 @@ def _hook_session_start(project_dir: str) -> None:
         try:
             from windvane import pressure as _cp
 
-            _no_sl = _cp.session_start_text(project_dir, c._session_id)
+            _no_sl = "" if codex else _cp.session_start_text(project_dir, c._session_id)
             if _no_sl:
                 lines.append(_no_sl)
             # After a compaction: open the new pressure cycle (idempotent
@@ -260,8 +270,9 @@ def _hook_session_start(project_dir: str) -> None:
                 _cst = load_state()
                 _cp.note_compaction(_cst)
                 save_state(_cst)
-                lines.append(_cp.rhythm_text(_cst, c._session_id, project_dir))
-            _auto = _autonomy_line(project_dir)
+                if not codex:
+                    lines.append(_cp.rhythm_text(_cst, c._session_id, project_dir))
+            _auto = "" if codex else _autonomy_line(project_dir)
             if _auto:
                 lines.append(_auto)
         except Exception:
@@ -284,10 +295,10 @@ def _hook_session_start(project_dir: str) -> None:
         # On resume and compact THIS SESSION's own newest deliberate
         # checkpoint comes first (session_id on the ring record), skipping
         # one the user rewound past, and the record is shown whole. The
-        # project's newest is the fallback for a session that has banked
-        # nothing yet. Read before the rules: when the session's own edits
+        # session's own draft is the fallback after compaction.
+        # Read before the rules: when the session's own edits
         # named no project, its own record names the one it was filed under.
-        restored, skipped = _banner_checkpoint(project_dir, work_project, source, bool(resume_files), _transcript)
+        restored, skipped = _banner_checkpoint(project_dir, work_project, source, bool(resume_files), "" if codex else _transcript)
         work_project = _banner_project_from_checkpoint(project_dir, work_project, c._session_id, restored)
 
         # Load and show key context (CLAUDE.md-covered rules skipped). The
@@ -324,7 +335,8 @@ def _hook_session_start(project_dir: str) -> None:
             else:
                 lines.extend(_format_restored_context(restored))
 
-        lines.extend(_last_session_lines(project_dir, work_project, resume_files, str(source or "startup")))
+        if not codex:
+            lines.extend(_last_session_lines(project_dir, work_project, resume_files, str(source or "startup")))
         lines.extend(_damaged_memory_lines(work_project))
         # A project of this folder's name whose folder is gone still holds
         # memories: likely this project, moved. The banner names the command.

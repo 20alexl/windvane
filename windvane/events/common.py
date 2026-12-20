@@ -33,6 +33,12 @@ _stdin_cache: "str | None" = None
 _session_id: str = ""
 
 
+def is_codex() -> bool:
+    from windvane.checkpoints import session_host
+
+    return session_host(_session_id) == "codex"
+
+
 def _read_stdin_with_timeout(timeout_secs: float = 0.5) -> str:
     """
     Cross-platform stdin reader with timeout. Works on Windows and Unix.
@@ -295,7 +301,13 @@ def mark_session_started(
     state["last_session_start"] = time.time()
     state["active_project"] = project_dir
     if not continuing:
-        state["prompts_this_session"] = 0  # Reset session prompt counter
+        state.pop("compact_draft", None)
+        if is_codex() and source != "prompt":
+            state.pop("run", None)
+            state.pop("pressure", None)
+            state.pop("codex", None)
+            state.pop("last_prompt", None)
+        state["prompts_this_session"] = int(is_codex() and source == "prompt")
         state["files_edited_this_session"] = []
         state["tool_durations"] = {}
     _run_v = state.get("run")
@@ -304,7 +316,8 @@ def mark_session_started(
     if permission_mode:
         run["permission_mode"] = permission_mode
     if transcript_path:
-        run["transcript_path"] = transcript_path
+        # Keep rollouts out of Claude's transcript readers.
+        run["codex_transcript_path" if is_codex() else "transcript_path"] = transcript_path
     if not run.get("start_commit"):
         try:
             import subprocess as _sp
@@ -509,6 +522,8 @@ def check_session_active(project_dir: str) -> bool:
     # checkpoint, the rules, the mistakes) every time the resolved project
     # flipped between the workspace root and a sub-project.
     last_start = state.get("last_session_start")
+    if is_codex():
+        return bool(last_start)  # The project marker can belong to a different thread.
     if last_start:
         # Started once is started: the state is this session's own. A
         # four-hour window re-ran the full banner mid-session after any quiet
@@ -626,8 +641,13 @@ def get_handoff_data(project_dir: str = "") -> dict:
     try:
         from windvane import checkpoints as _hs
 
-        data = _hs.read_latest(_handoff_candidate_dirs(project_dir), max_age_hours=48)
-        return data or {}
+        dirs = _handoff_candidate_dirs(project_dir)
+        if _session_id:
+            run = load_state().get("run") or {}
+            own, _ = _session_restore(dirs, _session_id, run.get("transcript_path", ""), project_dir)
+            if own:
+                return own
+        return _hs.read_latest(dirs, max_age_hours=48) or {}
     except Exception:
         return {}
 
@@ -816,6 +836,28 @@ def _own_session_checkpoint(dirs: list, session_id: str, transcript_path: str) -
         return None, []
 
 
+def _session_restore(dirs: list, sid: str, transcript: str, project: str) -> tuple:
+    """A deliberate save wins. A draft can lose the shared latest slot to
+    another session, so PreCompact also keeps one in this session's state."""
+    own, skipped = _own_session_checkpoint(dirs, sid, transcript)
+    if own or not sid or sid != _session_id:
+        return own, skipped
+    draft = load_state().get("compact_draft") or {}
+    cutoff = time.time() - 48 * 3600
+    if draft.get("session_id") == sid and draft.get("created", 0) >= cutoff:
+        saved = draft.get("project_path", "")
+        if not project or _normalize_path(saved) == _normalize_path(project) or _project_hash_dir(saved) in dirs:
+            return draft, skipped
+
+    # A Stop or an older PreCompact may have written only the shared pointer.
+    from windvane import checkpoints as ck
+
+    for entry in ck.read_history(dirs, limit=None):
+        if entry.get("kind") == "auto" and entry.get("session_id") == sid and ck._created_ts(entry) >= cutoff:
+            return entry, skipped
+    return None, skipped
+
+
 def _display_path(path, project_path: str = "") -> str:
     """A file as the banner shows it: relative to the record's project when
     it is under it, else the bare name. A relative path is shown as stored.
@@ -927,7 +969,12 @@ def _format_restored_context(entry: dict) -> list[str]:
             sub = Path(resolve_project_for_file(files[0])).name
         except Exception:
             sub = ""
+    from windvane.checkpoints import checkpoint_host, session_host
+
     label = f"{entry.get('kind', 'auto')}, {age:.1f}h ago"
+    host = checkpoint_host(entry)
+    if host != session_host(_session_id):
+        label += ", saved in Codex" if host == "codex" else ", saved in Claude Code"
     if sub:
         label += f", {sub}"
     # task_id makes the teaser self-identifying: the model can restore
@@ -1833,7 +1880,9 @@ def _rules_block(work_project: str, project_memory: "dict | None" = None, shown:
     a subagent's brief reads exactly as the banner."""
     if project_memory is None:
         project_memory = load_project_memory(work_project)
-    rules = filter_rules_in_claude_md(get_project_rules(project_memory), work_project)
+    rules = get_project_rules(project_memory)
+    if not is_codex():
+        rules = filter_rules_in_claude_md(rules, work_project)
     if not rules:
         return []
     # The enforced rules first: a detector denies or warns on a tool call,
@@ -1847,15 +1896,16 @@ def _rules_block(work_project: str, project_memory: "dict | None" = None, shown:
     if shown is not None:
         shown.extend({**r, "category": "rule"} for r in rules[:5])  # the shown-memory log (windvane.shown)
     if len(rules) > 5:
-        out.append(f"  ... and {len(rules) - 5} more (the /windvane pane lists all)")
+        source = "memory(list_rules)" if is_codex() else "the /windvane pane"
+        out.append(f"  ... and {len(rules) - 5} more ({source} lists all)")
     return out
 
 
 def _banner_checkpoint(project_dir: str, work_project: str, source: str, has_resume_files: bool, transcript: str) -> tuple:
     """(record, skipped) the banner restores. On resume and compact THIS
     session's own newest deliberate checkpoint comes first (session_id on
-    the ring record), skipping one the user rewound past; the project's
-    newest is the fallback. The banner renders it whole on resume/compact
+    the ring record), skipping one the user rewound past. A compacted
+    session falls back only to its own draft. The banner renders it whole on resume/compact
     (_format_restored_full), as a teaser on a fresh start."""
     restored: "dict | None" = {}
     skipped: list = []
@@ -1867,11 +1917,14 @@ def _banner_checkpoint(project_dir: str, work_project: str, source: str, has_res
                     _d = get_windvane_storage_dir() / "projects" / _info["hash"]
                     if _d not in _dirs:
                         _dirs.append(_d)
-            restored, skipped = _own_session_checkpoint(_dirs, _session_id, transcript)
+            restored, skipped = _session_restore(_dirs, _session_id, transcript, work_project)
         except Exception:
             restored, skipped = {}, []
     if restored:
         return restored, skipped
+    if source == "compact" and _session_id:
+        # A session with no save or draft must not take over a sibling's work.
+        return {}, skipped
     restored = {}
     if has_resume_files:
         restored = get_handoff_data(work_project)
@@ -1901,7 +1954,7 @@ def _compaction_briefed(source: str, session_id: str) -> bool:
     checkpoint inside the compacted conversation itself (its session.compact
     hook writes sessions/<sid>.briefed). The banner then leaves both out
     instead of showing them twice."""
-    if source != "compact":
+    if source != "compact" or is_codex():
         return False
     try:
         from windvane import pressure as _cp

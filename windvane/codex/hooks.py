@@ -1,0 +1,133 @@
+"""Translate Codex command hooks to windvane events, one invocation per process."""
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+
+from windvane import daemon_client
+from windvane.codex.session import session_key
+from windvane.privacy import redact
+from windvane.tools import _repo_root
+
+
+_EVENTS = {
+    "SessionStart": "session_start_json",
+    # A pre-port daemon must decline this event so the local adapter runs.
+    "UserPromptSubmit": "codex_prompt_json",
+    "Stop": "stop_json",
+    "SessionEnd": "session_end_json",
+    "PreCompact": "pre_compact_json",
+    "PostCompact": "post_compact_json",
+    "SubagentStart": "codex_subagent_start_json",
+}
+_CONTEXT = {"SessionStart", "UserPromptSubmit", "SubagentStart"}
+_CONTEXT_LIMIT = 12000
+
+
+def _field(data: dict, key: str, default: str = "") -> str:
+    value = data.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise ValueError(key)
+    return value
+
+
+def _payload(event: str, data: dict) -> dict:
+    """Forward only fields the handler uses. Never parse a rollout as a Claude transcript."""
+    payload = {"session_id": session_key(data["session_id"])}
+    if event == "SessionStart":
+        source = data["source"]
+        if source not in ("startup", "resume", "compact", "clear", "fork"):
+            raise ValueError("source")
+        payload.update(source=source, transcript_path=_field(data, "transcript_path"))
+    elif event in ("UserPromptSubmit", "Stop"):
+        payload["turn_id"] = _field(data, "turn_id")[:256]
+        if event == "UserPromptSubmit":
+            prompt = _field(data, "prompt")
+            if not prompt:
+                raise ValueError("prompt")
+            payload["prompt"] = redact(prompt)
+        else:
+            payload["last_assistant_message"] = redact(_field(data, "last_assistant_message"))[-8192:]
+    elif event in ("PreCompact", "PostCompact"):
+        trigger = data["trigger"]
+        if trigger not in ("auto", "manual"):
+            raise ValueError("trigger")
+        payload["trigger"] = trigger
+    elif event == "SubagentStart":
+        agent = _field(data, "agent_id")
+        if not agent:
+            raise ValueError("agent_id")
+        payload["agent_id"] = agent[:256]
+    elif event == "SessionEnd":
+        payload["reason"] = redact(_field(data, "reason", "other"))[:100]
+    return payload
+
+
+def _context(event: str, output: str) -> str:
+    """Only matching context may cross back. Never request another turn or stop compaction."""
+    if event not in _CONTEXT or not output.strip():
+        return ""
+    block = json.loads(output)["hookSpecificOutput"]
+    if block.get("hookEventName") != event:
+        return ""
+    text = redact(_field(block, "additionalContext"))
+    if not text:
+        return ""
+    try:
+        budget = int(os.environ.get("WINDVANE_RESULT_BUDGET", ""))
+    except ValueError:
+        budget = 0
+    limit = min(_CONTEXT_LIMIT, budget) if budget > 0 else _CONTEXT_LIMIT
+    if len(text) > limit:
+        marker = "\n[windvane shortened this context]\n"
+        if limit < 2 * len(marker):
+            text = text[:limit]
+        else:
+            tail = min(960, limit // 4)
+            text = text[:limit - len(marker) - tail] + marker + text[-tail:]
+    return json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
+
+
+def handle(data: dict) -> str:
+    event = data["hook_event_name"]
+    if event not in _EVENTS or (data.get("agent_id") and event != "SubagentStart"):
+        return ""
+    cwd = Path(_field(data, "cwd"))
+    if not cwd.is_absolute() or not cwd.is_dir():
+        return ""
+    payload = _payload(event, data)
+    env = {"CLAUDE_PROJECT_DIR": _repo_root(str(cwd)), "CLAUDE_CODE_SESSION_ID": payload["session_id"]}
+    previous = {k: os.environ.get(k) for k in env}
+    start = Path.cwd()
+    buf = io.StringIO()
+    try:
+        os.environ.update(env)
+        with contextlib.redirect_stdout(buf):
+            daemon_client.dispatch(_EVENTS[event], json.dumps(payload))
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        if Path.cwd() != start:
+            os.chdir(start)
+    return _context(event, buf.getvalue())
+
+
+def main() -> None:
+    try:
+        answer = handle(json.load(sys.stdin.buffer))
+        if answer:
+            print(answer)
+    except (Exception, SystemExit):
+        pass
+
+
+if __name__ == "__main__":
+    main()

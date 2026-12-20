@@ -228,6 +228,8 @@ def test_each_event_waits_inside_its_own_budget(client, tmp_path: Path, monkeypa
         for row in rows:
             for hook in row["hooks"]:
                 budgets[hook["command"].rsplit(" ", 1)[-1]] = hook["timeout"]
+    codex = json.loads((Path(__file__).resolve().parents[1] / "codex" / "hooks.json").read_bytes())
+    budgets["codex_prompt_json"] = codex["hooks"]["UserPromptSubmit"][0]["hooks"][0]["timeout"]
     waits = {}
 
     class Sock:

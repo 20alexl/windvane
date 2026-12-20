@@ -159,6 +159,7 @@ _HOOK_EVENTS = {
     "post_edit_json",
     "bash_json",
     "prompt_json",
+    "codex_prompt_json",
     "pre_read_json",
     "tool_failure_json",
     "post_batch_json",
@@ -470,7 +471,7 @@ def _serve_http(conn, data: bytes) -> None:
         return
     if route == "/tool":
         # An older daemon rejects this envelope before dispatch, so Codex
-        # can safely fall back without writing the other host's checkpoints.
+        # can safely fall back and preserve the checkpoint's host label.
         if isinstance(request, dict) and "codex_tool" in request:
             env = request.get("env")
             if not isinstance(env, dict) or not str(env.get("CLAUDE_CODE_SESSION_ID", "")).endswith("-codex"):

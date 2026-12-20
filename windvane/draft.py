@@ -721,6 +721,11 @@ def draft_with_context(project_dir: str, session_id: str, transcript_path: str, 
         if prev_src == "previous checkpoint":
             since = float(prev.get("created") or prev.get("created_at") or prev.get("timestamp") or 0.0)
         tr = read_transcript(transcript_path, since)
+        # Hook facts survive even when Codex supplies no rollout.
+        if st.get("codex"):
+            facts = st["codex"]
+            tr["first_prompt"] = tr["first_prompt"] or facts.get("first_prompt", "")
+            tr["last_text"] = tr["last_text"] or facts.get("last_reply", "")
         if str(last_text or "").strip():
             tr["last_text"] = str(last_text)
         ctx = _session_context(work_project)
@@ -963,7 +968,7 @@ def bank(record: dict, session_id: str, trigger: str = "bank") -> dict:
         from windvane.privacy import clean
 
         task_id = entry.setdefault("task_id", ck.new_task_id())
-        atomic.write_json(ck.task_file_path(ck.global_ring_dir(), task_id), clean(entry), indent=2)
+        atomic.write_json(ck.global_ring_dir() / f"{task_id}.json", clean(entry), indent=2)
         raise OSError(
             f"The checkpoint did not reach its restore index, so compaction was not requested. task_id: {task_id}. "
             f"checkpoint(restore) with that task_id reads it; save again before compacting."

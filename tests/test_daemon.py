@@ -1043,8 +1043,7 @@ def test_codex_and_claude_share_one_warm_store_but_separate_sessions(ss, listene
     store = ss.PORT_FILE.parent
     ring = checkpoints.project_ring_dir(str(project))
     directories = [ring, store / "checkpoints"]
-    originals = {d: (d / checkpoints.LATEST_FILENAME).read_bytes() for d in directories}
-    assert "No checkpoint" in codex("root", "checkpoint", operation="restore")
+    assert "Claude task" in codex("root", "checkpoint", operation="restore")
     saved = codex("root", "checkpoint", task_description="First task")
     tid = re.search(r"task_\d+", saved).group()
     codex("child", "checkpoint", task_description="Second task")
@@ -1053,11 +1052,13 @@ def test_codex_and_claude_share_one_warm_store_but_separate_sessions(ss, listene
     assert "First task" in codex("root", "checkpoint", operation="restore", task_id=tid)
     assert "First task" in codex("root", "compact_now")
     assert "Claude task" in claude("checkpoint", operation="restore")
-    assert "First task" not in claude("checkpoint", operation="list")
-    assert "Claude task" not in codex("root", "checkpoint", operation="list")
+    assert "First task" in claude("checkpoint", operation="list")
+    assert "Claude task" in codex("root", "checkpoint", operation="list")
+    assert "First task" in claude("checkpoint", operation="restore", index=0)
     for directory in directories:
-        assert (directory / checkpoints.LATEST_FILENAME).read_bytes() == originals[directory]
-        pointer = json.loads((directory / "codex" / checkpoints.LATEST_FILENAME).read_bytes())
+        assert not (directory / "codex").exists()
+        pointer = json.loads((directory / checkpoints.LATEST_FILENAME).read_bytes())
+        assert pointer["host"] == "codex"
         assert pointer["session_id"] == session_key("root")
     assert (store / "sessions" / "root.json").exists()
     for thread in ("root", "child"):

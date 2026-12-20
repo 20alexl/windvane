@@ -35,6 +35,7 @@ DAEMON_EVENTS = {
     "post_edit_json",
     "bash_json",
     "prompt_json",
+    "codex_prompt_json",
     "pre_read_json",
     "tool_failure_json",
     "post_batch_json",
@@ -53,7 +54,7 @@ GUARDS = {"pre_call_json", "pre_tool_json", "pre_bash_json", "pre_edit_json", "p
 # run a second time, so it can use what the fallback would have had.
 GUARD_WAIT_S = 1.5
 REPLY_WAIT_S = 2.5
-_LONG_REPLY_WAIT_S = {"prompt_json": 9.0}  # its budget is 10 s, and the reply is the banner
+_LONG_REPLY_WAIT_S = {"prompt_json": 9.0, "codex_prompt_json": 9.0}  # its budget is 10 s, and the reply is the banner
 
 # daemon.HTTP_MAX_BODY, copied (a test keeps the two in step). The daemon refuses
 # a longer line, so a hook with a result that large runs here without asking.
@@ -239,8 +240,11 @@ def main() -> None:
     hook_type = sys.argv[1] if len(sys.argv) > 1 else ""
     if not hook_type:
         return
-    payload = _read_stdin()
+    dispatch(hook_type, _read_stdin())
 
+
+def dispatch(hook_type: str, payload: str) -> None:
+    """Route a translated event exactly as the command entry point would."""
     if hook_type in DAEMON_EVENTS and _try_daemon(hook_type, payload):
         return
 

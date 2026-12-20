@@ -60,16 +60,16 @@ def test_identity_comes_only_from_the_call(store, tmp_path):
     assert request["env"]["CLAUDE_CODE_SESSION_ID"].endswith("-codex")
 
 
-def test_legacy_and_codex_rings_survive_refresh_and_pruning(store):
+def test_shared_ring_survives_refresh_and_pruning(store):
     d = store / "checkpoints"
     d.mkdir()
     (d / "latest_checkpoint.json").write_bytes(b'{"task_description":"legacy"}')
     guard = checkpoints.ContextGuard()
     with checkpoints.session_scope(session_key("one")):
-        assert guard.restore_checkpoint().status == "not_found"
+        assert "legacy" in guard.restore_checkpoint().to_formatted_string()
         entry = {"task_id": "task_1", "kind": "manual", "summary": "old", "session_id": session_key("one")}
         checkpoints.write_handoff(entry, [d])
-        path = checkpoints.task_file_path(d, "task_1")
+        path = d / "task_1.json"
         path.write_bytes(b'{"task_id":"task_1"}')
         os.utime(path, (1, 1))
         checkpoints.replace_handoff({**entry, "summary": "new", "current_step": "check"}, [d])
@@ -77,8 +77,8 @@ def test_legacy_and_codex_rings_survive_refresh_and_pruning(store):
         assert json.loads(path.read_bytes())["current_step"] == "check"
         os.utime(path, (1, 1))
     with checkpoints.session_scope("one"):
-        assert checkpoints.read_latest([d]) is None
-        assert "legacy" in guard.restore_checkpoint().to_formatted_string()
+        assert checkpoints.read_latest([d])["host"] == "codex"
+        assert "new" in guard.restore_checkpoint().to_formatted_string()
         assert not checkpoints.prune_task_files(store)
     assert path.exists()
 

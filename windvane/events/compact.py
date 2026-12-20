@@ -20,7 +20,6 @@ from windvane.events.common import (
     _global_handoff_dir,
     _project_hash_dir,
     _read_stdin_with_timeout,
-    get_handoff_data,
     load_state,
     save_state,
     session_project,
@@ -102,12 +101,19 @@ def _hook_pre_compact(project_dir: str) -> None:
             handoff,
             [_project_hash_dir(handoff_project), _global_handoff_dir()],
         )
-        # The refresh moved the state's edit mark; keep it.
-        if state.pop("draft_refreshed", None):
-            try:
-                save_state(state)
-            except Exception:
-                pass
+        # write_handoff has already cleaned this draft. The shared pointer
+        # may be held by someone else's save, or move before re-entry.
+        refreshed = state.pop("draft_refreshed", None)
+        if c._session_id:
+            if handoff.get("task_description") or not _hs.is_trivial_auto(handoff):
+                state["compact_draft"] = handoff
+            else:
+                state.pop("compact_draft", None)
+        if refreshed or c._session_id:
+            save_state(state)
+
+        if c.is_codex():
+            return
 
         # Compaction is the one point where mid-session mining pays off: the
         # detail about to be dropped from the context window is still in the
@@ -135,25 +141,19 @@ def _hook_post_compact(project_dir: str) -> None:
         if stdin_data:
             json.loads(stdin_data)  # compact_summary is not used
 
+        from windvane import pressure
+
+        state = load_state()
+        pressure.note_compaction(state)
         try:
-            from windvane import pressure as _cp
-
-            _st = load_state()
-            _cp.note_compaction(_st)
-            save_state(_st)
-        except Exception:
-            pass
-
-        # For the run report: which entry this compaction restored.
-        handoff = get_handoff_data(project_dir)
-        if handoff:
-            try:
-                from windvane import pressure as _cp2
-
-                _st2 = load_state()
-                _cp2.note_restored(_st2, handoff)
-                save_state(_st2)
-            except Exception:
-                pass
+            # Use the banner's own selection, including a draft that did
+            # not displace a different session's deliberate checkpoint.
+            transcript = (state.get("run") or {}).get("transcript_path", "")
+            work_project = session_project(project_dir, state)
+            handoff, _ = c._banner_checkpoint(project_dir, work_project, "compact", False, transcript)
+            if handoff:
+                pressure.note_restored(state, handoff)
+        finally:
+            save_state(state)
     except Exception:
         pass

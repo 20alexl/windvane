@@ -39,8 +39,8 @@ def _daemon(request: dict) -> dict | None:
             conn.connect()
         except OSError:
             return None
-        # Daemons predating host-specific rings reject this envelope with 400
-        # before dispatch. A normal tool envelope there could change Claude's ring.
+        # Pre-port daemons reject this envelope before dispatch. Their normal
+        # tool route would save a checkpoint without its host label.
         wire = {"codex_tool": request["tool"], "env": request["env"], "arguments": request["arguments"]}
         conn.request("POST", "/tool", json.dumps(wire).encode("ascii"), {
             HOOK_HEADER: "1", TOKEN_HEADER: token, "Content-Type": "application/json",
