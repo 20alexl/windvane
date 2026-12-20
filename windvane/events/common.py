@@ -277,6 +277,13 @@ def _track_tool_duration(state: dict, tool_name: str, duration_ms: int):
     d["max_ms"] = max(d["max_ms"], duration_ms)
 
 
+def note_rollout_path(state: dict, data: dict) -> None:
+    """Keep the host-provided path separate from Claude's transcript readers."""
+    path = data.get("codex_transcript_path")
+    if path:
+        state.setdefault("run", {})["codex_transcript_path"] = path
+
+
 def mark_session_started(
     project_dir: str,
     permission_mode: str = "",

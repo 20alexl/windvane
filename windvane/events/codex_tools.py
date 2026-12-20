@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import time
 
 from windvane import atomic, events
 from windvane.events import common as c
@@ -129,12 +130,20 @@ def post_tool(project_dir: str) -> None:
         elif outcome == "success" and data.get("targets"):
             payload["paths"] = list(data["targets"])
             text = _run("post_edit_json", payload)
-        history.append({"id": call, "turn": turn, "tool": data["tool_name"], "outcome": outcome})
+        from windvane.codex.draft_inputs import effects, plan_completions
+
+        now = time.time()
+        receipt = effects(data["tool_name"], outcome, data["tool_input"],
+                          data.get("tool_response", ""), data.get("targets", {}))
+        history.append({"id": call, "turn": turn, "tool": data["tool_name"], "outcome": outcome,
+                        "at": now, **receipt})
         state = c.load_state()
+        c.note_rollout_path(state, data)
         facts = state.setdefault("codex", {})
         facts["tools"] = history[-100:]
         if "plan" in data:
-            facts["plan"] = data["plan"]
+            facts["plan_closed_at"] = plan_completions(data["plan"], facts.get("plan_closed_at", {}), now)
+            facts.update(plan=data["plan"], plan_at=now, plan_id=call)
         if outcome == "success" and data["tool_name"] not in ("Bash", "apply_patch"):
             from windvane import stall
 

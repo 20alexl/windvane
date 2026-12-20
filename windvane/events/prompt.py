@@ -32,6 +32,7 @@ from windvane.events.common import (
     load_project_memory,
     load_state,
     mark_session_started,
+    note_rollout_path,
     save_state,
     session_project,
 )
@@ -253,6 +254,7 @@ def _hook_prompt(project_dir: str) -> None:
         state = load_state()
         dirty = False
         if is_codex() and prompt_text:
+            note_rollout_path(state, data)
             facts = state.setdefault("codex", {})
             turn = data.get("turn_id")
             if turn and turn == facts.get("prompt_turn"):

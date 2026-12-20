@@ -178,12 +178,14 @@ def _hook_stop(project_dir: str) -> None:
 
             state = load_state()
             if c.is_codex():
+                c.note_rollout_path(state, data)
                 facts = state.setdefault("codex", {})
                 turn = data.get("turn_id")
                 if turn and turn == facts.get("stop_turn"):
                     return
                 facts["stop_turn"] = turn
                 facts["last_reply"] = last_message
+                facts["last_reply_at"] = time.time()
                 save_state(state)
             files_edited = state.get("files_edited_this_session", [])
 

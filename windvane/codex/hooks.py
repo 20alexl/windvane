@@ -46,6 +46,9 @@ def _payload(event: str, data: dict) -> dict:
 
         return tool_payload(event, data)
     payload = {"session_id": session_key(data["session_id"])}
+    if event in ("UserPromptSubmit", "Stop", "PreCompact") and data.get("transcript_path"):
+        # Rollouts can appear after startup or change on a resumed branch.
+        payload["codex_transcript_path"] = _field(data, "transcript_path")
     if event == "SessionStart":
         source = data["source"]
         if source not in ("startup", "resume", "compact", "clear", "fork"):

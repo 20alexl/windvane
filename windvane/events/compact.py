@@ -90,6 +90,8 @@ def _hook_pre_compact(project_dir: str) -> None:
         # Target the ring of the sub-project this session worked in, not
         # the cwd (same resolution the stop hook uses).
         handoff_project = session_project(project_dir, state)
+        if c.is_codex():
+            c.note_rollout_path(state, data)
         handoff = _precompact_handoff(project_dir, state, handoff_project, trigger, data)
 
         # Durable store: guarded latest pointer (autos never enter the
@@ -107,6 +109,8 @@ def _hook_pre_compact(project_dir: str) -> None:
         mark = (state.get("pressure") or {}).get("edits_at_manual_checkpoint")
         if c._session_id or mark != prior_mark:
             live = load_state()
+            if c.is_codex():
+                c.note_rollout_path(live, data)
             if mark != prior_mark and (live.get("pressure") or {}).get("edits_at_manual_checkpoint") == prior_mark:
                 live.setdefault("pressure", {})["edits_at_manual_checkpoint"] = mark
             if c._session_id:

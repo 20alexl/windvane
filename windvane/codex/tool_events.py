@@ -68,6 +68,8 @@ def tool_payload(event: str, data: dict) -> dict:
                "permission_mode": data.get("permission_mode") or ""}
     if agent:
         payload["agent_id"] = agent
+    elif event == "PostToolUse" and isinstance(data.get("transcript_path"), str):
+        payload["codex_transcript_path"] = data["transcript_path"]
     if name == "Bash":
         if not isinstance(args.get("command"), str):
             raise ValueError("Missing shell command")
