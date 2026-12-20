@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from windvane import pressure
 from windvane.codex import hooks
 
 
@@ -17,7 +18,9 @@ def project(tmp_path, monkeypatch):
         for key in ("LIVE_MINE", "DEFAULT_RULES", "SEMANTIC", "AUTONOMY"):
             patch.setenv("WINDVANE_" + key, "0")
         patch.setenv("WINDVANE_NO_DAEMON", "1")
-        patch.delenv("WINDVANE_ALERT_COMMAND", raising=False)
+        for key in ("ALERT_COMMAND", "CHECKPOINT_CADENCE", "BUDGET_FIVE_HOUR_PCT", "BUDGET_SEVEN_DAY_PCT",
+                    "BUDGET_PCT", "STALL_TURNS", "STALL_DECAY", "STRIKE_CAP"):
+            patch.delenv("WINDVANE_" + key, raising=False)
         root = tmp_path / "project"
         root.mkdir()
         (root / "pyproject.toml").write_bytes(b"[project]\n")
@@ -40,6 +43,24 @@ def tool(project, call, turn="one", **fields):
     data = dict(tool_use_id=call, tool_name="mcp__fixture__fetch",
                 tool_input={}, tool_response={"content": []})
     return hook(project, "PostToolUse", turn, **{**data, **fields})
+
+
+def plugin_options(project, **options):
+    settings = project.parent / "CLAUDE_CONFIG_DIR" / "settings.json"
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_bytes(json.dumps({"pluginConfigs": {"windvane@local": {"options": options}}}).encode())
+
+
+def test_plugin_cadence_fires_on_the_same_turn_in_both_hosts(project):
+    plugin_options(project, checkpoint_cadence=2)
+    hook(project, "SessionStart", source="startup")
+    claude = {}
+    for count, turn in enumerate(("one", "two"), 1):
+        pressure.pressure_state(claude)["stops_since_checkpoint"] = count
+        text, _ = pressure.nudge(claude, "claude", str(project))
+        assert text == (pressure.cadence_text(2) if count == 2 else "")
+        hook(project, "Stop", turn)
+        assert ("Checkpoint fallback" in tool(project, turn, turn)) == (count == 2)
 
 
 def test_cadence_works_without_fill_and_rearms_once_per_interval(project, monkeypatch):
@@ -94,6 +115,32 @@ def test_only_confirmed_plan_transitions_stage_a_reminder_after_stop(project):
     assert "marked a task" not in tool(project, "read-again", "five")
 
 
+def record_budget(project, first, second=None):
+    rows = [{"type": "session_meta", "payload": {"id": "root", "cwd": str(project)}},
+            {"type": "event_msg", "timestamp": datetime.now(timezone.utc).isoformat(),
+             "payload": {"type": "token_count", "info": None, "rate_limits": {
+                 "primary": first, "secondary": second, "plan_type": "private"}}}]
+    (project / "rollout.jsonl").write_bytes(b"".join(json.dumps(r).encode() + b"\n" for r in rows))
+
+
+@pytest.mark.parametrize("key,minutes,kind", [
+    ("budget_five_hour_pct", 300, "five_hour"),
+    ("budget_seven_day_pct", 10_080, "seven_day"),
+    ("budget_pct", 45, "45_minute"),
+])
+def test_plugin_budget_matches_claude_at_the_threshold(project, key, minutes, kind):
+    plugin_options(project, **{key: 77})
+    hook(project, "SessionStart", source="startup")
+    reset = int(time.time()) + 3600
+    claude = {}
+    for pct in (76, 77):
+        mirror = {"rate_limits": {kind: {"pct": pct, "resets_at": reset}}}
+        expected = [pressure.budget_text(kind, pct, reset)] if pct == 77 else []
+        assert pressure.budget_nudges(claude, mirror, str(project)) == expected
+        record_budget(project, {"window_minutes": minutes, "used_percent": pct, "resets_at": reset})
+        assert ("Usage budget" in tool(project, f"read-{pct}")) == (pct == 77)
+
+
 def test_duration_not_slot_and_reset_control_budget_delivery(project, monkeypatch):
     monkeypatch.setenv("WINDVANE_BUDGET_FIVE_HOUR_PCT", "75")
     monkeypatch.setenv("WINDVANE_BUDGET_SEVEN_DAY_PCT", "85")
@@ -101,26 +148,54 @@ def test_duration_not_slot_and_reset_control_budget_delivery(project, monkeypatc
     reset = int(time.time()) + 3600
     hook(project, "SessionStart", source="startup")
 
-    def record(first, second=None):
-        rows = [{"type": "session_meta", "payload": {"id": "root", "cwd": str(project)}},
-                {"type": "event_msg", "timestamp": datetime.now(timezone.utc).isoformat(),
-                 "payload": {"type": "token_count", "info": None, "rate_limits": {
-                     "primary": first, "secondary": second, "plan_type": "private"}}}]
-        (project / "rollout.jsonl").write_bytes(b"".join(json.dumps(r).encode() + b"\n" for r in rows))
-
     weekly = {"window_minutes": 10_080, "used_percent": 85, "resets_at": reset}
     short = {"window_minutes": 300, "used_percent": 75, "resets_at": reset + 42}
-    record(weekly, short)
+    record_budget(project, weekly, short)
     assert "Usage budget" not in tool(project, "child", agent_id="child")
     first = tool(project, "real")
     assert "7-day window" in first and "5-hour window" in first and first.count("Usage budget") == 2
     assert not any(name in first for name in ("Claude", "Monitor", "ScheduleWakeup", "private"))
-    record(short, weekly)
+    record_budget(project, short, weekly)
     assert "Usage budget" not in hook(project, "UserPromptSubmit", prompt="Continue")
-    record(dict(weekly, resets_at=reset + 60), dict(short, window_minutes=45, used_percent=65))
+    record_budget(project, dict(weekly, resets_at=reset + 60), dict(short, window_minutes=45, used_percent=65))
     second = tool(project, "later")
     assert "7-day window" in second and "45-minute window" in second
     assert "Usage budget" not in tool(project, "duplicate")
+
+
+def test_plugin_stall_turns_sets_the_first_strike(project, monkeypatch):
+    monkeypatch.setenv("WINDVANE_AUTONOMY", "1")
+    plugin_options(project, stall_turns=2)
+    hook(project, "SessionStart", source="startup")
+    tool(project, "read", "one")
+    hook(project, "Stop", "one")
+    assert "Strike" not in tool(project, "read-again", "two")
+    hook(project, "Stop", "two")
+    assert "Strike 1 of 3" in tool(project, "check", "three")
+
+
+def test_plugin_stall_decay_removes_a_strike_after_progress(project, monkeypatch):
+    monkeypatch.setenv("WINDVANE_AUTONOMY", "1")
+    plugin_options(project, stall_turns=1, stall_decay=1)
+    hook(project, "SessionStart", source="startup")
+    tool(project, "read", "one")
+    hook(project, "Stop", "one")
+    patch = {"command": "*** Begin Patch\n*** Add File: result.txt\n+done\n*** End Patch"}
+    text = tool(project, "write", "two", tool_name="apply_patch", tool_input=patch, tool_response="Exit code: 0")
+    assert "Strike 1 of 3" in text
+    hook(project, "Stop", "two")
+    tool(project, "read-again", "three")
+    hook(project, "Stop", "three")
+    assert "Strike 1 of 3" in tool(project, "check", "four")
+
+
+def test_plugin_strike_cap_halts_an_unattended_run(project, monkeypatch):
+    monkeypatch.setenv("WINDVANE_AUTONOMY", "1")
+    plugin_options(project, stall_turns=1, strike_cap=1)
+    hook(project, "SessionStart", source="startup")
+    tool(project, "read")
+    hook(project, "Stop")
+    assert "HALTED" in hook(project, "UserPromptSubmit", "two", prompt="Continue")
 
 
 def test_unattended_strikes_reach_the_root_once_and_halt_can_be_released(project, monkeypatch):

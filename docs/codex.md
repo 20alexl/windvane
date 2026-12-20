@@ -87,6 +87,8 @@ For the usual total-token policy, Codex caps this setting at 90% of the raw wind
 
 ## Checkpoint and budget reminders
 
+Codex and Claude Code share the checkpoint cadence, usage thresholds and stall settings (`stall_turns`, `stall_decay` and `strike_cap`). For each setting, windvane checks the environment first, then the project configuration, the Claude Code plugin options and finally the user configuration.
+
 When a plan step changes from open to complete, windvane waits for the turn to finish before suggesting a save. A closing statement needs supporting work such as an edit or commit. A deliberate save answers the reminder. The fallback runs after `checkpoint_cadence` turns without a save or a finished step, even if Codex supplied no context reading.
 
 When a fresh local usage record reports the percentage, duration and future reset time, windvane can warn once per window and reset. It recognizes five-hour and weekly budgets by duration in either slot. The settings are `budget_five_hour_pct`, `budget_seven_day_pct` and `budget_pct` for other durations. Missing or conflicting data supplies no estimate. A budget warning never starts or schedules another turn.

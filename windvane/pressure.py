@@ -1202,7 +1202,7 @@ def budget_nudges(state: dict, mirror: Optional[dict], project_dir: str = "", *,
         except (TypeError, ValueError):
             resets_i = 0
         key, default = _KIND_KNOBS.get(kind, ("budget_pct", BUDGET_PCT))
-        threshold = _knob_positive(key, default, project_dir, include_plugin=not codex)
+        threshold = _knob_positive(key, default, project_dir)
         if pct_f < threshold:
             continue
         # Same window already announced (same reset stamp) -> quiet.
@@ -1366,7 +1366,7 @@ def _step_reminders(ps: dict, project_dir: str, texts: list[str], changed: bool,
             ps["milestone_nudged_at"] = time.time()
             texts.append(milestone_text(str(mp.get("quote", "")), str(mp.get("kind", "claim"))))
 
-    cadence = _knob_positive("checkpoint_cadence", CADENCE_STOPS, project_dir, include_plugin=not codex)
+    cadence = _knob_positive("checkpoint_cadence", CADENCE_STOPS, project_dir)
     stops = int(ps.get("stops_since_checkpoint", 0))
     if stops >= cadence and not texts:
         # Re-arm rather than latch: fires again after another full cadence
