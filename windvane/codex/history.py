@@ -85,9 +85,21 @@ def refresh_index(project: str, storage: Path):
     return index.view(stale), batch
 
 
+def _current(meta: dict, owner: str, project: str) -> bool:
+    from windvane.mining.jsonl_reader import _get_claude_projects_dir, path_to_dir_name
+
+    if meta.get("source") == "codex":
+        return sources.belongs(meta, project)
+    name = meta.get("jsonl_file", "")
+    if not name.endswith(".jsonl") or Path(name).name != name:
+        return False
+    file = _get_claude_projects_dir() / path_to_dir_name(owner) / name
+    return file.is_file() and file.stat().st_size == meta.get("file_size_bytes")
+
+
 def validated_patterns(directory: Path, report: dict, project: str, owner: str) -> dict:
-    """Reject old patterns when source attribution or a revision is lost.
-    Struggles have no per-session IDs, so require the whole set to be current."""
+    """Validate only the sessions behind each pattern. Struggles identify
+    those sessions by file rather than carrying a list of IDs."""
     from windvane.mining.session_index import SessionIndex
 
     path = directory / "session_index.json"
@@ -101,8 +113,7 @@ def validated_patterns(directory: Path, report: dict, project: str, owner: str) 
     def current(sid):
         if sid not in valid and len(valid) < _CANDIDATES:
             meta = index.get_session(sid)
-            valid[sid] = bool(meta and meta.get("session_id") == sid and
-                              (meta.get("source") != "codex" or sources.belongs(meta, project)))
+            valid[sid] = bool(meta and meta.get("session_id") == sid and _current(meta, owner, project))
         return valid.get(sid, False)
 
     errors = []
@@ -112,16 +123,19 @@ def validated_patterns(directory: Path, report: dict, project: str, owner: str) 
             continue
         if ids and len(ids) == error.get("session_count") and all(current(sid) for sid in ids):
             errors.append(error)
-    struggles = report.get("struggles", [])
-    if not index.sessions or not all(current(sid) for sid in index.sessions):
-        struggles = []
+    struggles = []
+    for entry in report.get("struggles", [])[:15]:
+        path = Path(entry["file_path"])
+        ids = [sid for sid, meta in index.sessions.items()
+               if any(Path(f) == path for f in meta.get("files_edited", []))]
+        if ids and len(ids) == entry["sessions_affected"] and all(current(sid) for sid in ids):
+            struggles.append(entry)
     return dict(report, recurring_errors=errors, struggles=struggles)
 
 
 def _summary(project: str, session: str):
     """Consider only recent, unchanged sources. Never fall through to the
     mine tool's on-demand build, or borrow another project's file names."""
-    from windvane.mining.jsonl_reader import _get_claude_projects_dir, path_to_dir_name
     from windvane.mining.session_index import SessionIndex
 
     root = Path(project).resolve()
@@ -137,16 +151,8 @@ def _summary(project: str, session: str):
         for sid, meta in rows[:_CANDIDATES]:
             if sid == session or sid != meta.get("session_id") or not meta.get("files_edited"):
                 continue
-            if meta.get("source") == "codex":
-                if not sources.belongs(meta, project):
-                    continue
-            else:
-                name = meta.get("jsonl_file", "")
-                if not name.endswith(".jsonl") or Path(name).name != name:
-                    continue
-                file = _get_claude_projects_dir() / path_to_dir_name(str(owner)) / name
-                if not file.is_file() or file.stat().st_size != meta.get("file_size_bytes"):
-                    continue
+            if not _current(meta, str(owner), project):
+                continue
             scoped = index.view(index.sessions.keys() - {sid})
             summary = scoped.get_latest_session_summary(str(root))
             if summary:

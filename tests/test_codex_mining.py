@@ -233,7 +233,12 @@ def test_archive_invalidates_cached_recurring_guidance_but_keeps_last_test(mine)
     first = history(project, sessions, "one", "x" * 24, project / "unused")
     history(project, sessions, "two", "x" * 24, project / "unused")
     background.run_mining(str(project), "codex", str(store))
-    directory = session_index.resolve_project_index(str(project))._path.parent
+    index = session_index.resolve_project_index(str(project))
+    directory = index._path.parent
+    # A long history of unrelated files must not hide this file's struggles.
+    for n in range(30):
+        index.update_session(session_index.SessionMeta(session_id=f"unrelated-{n}", files_edited=["other.py"]))
+    index.save()
     ids = [session_key("one"), session_key("two")]
     report = dict(recurring_errors=[dict(example="invalid widget", session_count=2, sessions=ids)],
                   struggles=[dict(file_path=str(project / "widget.py"), sessions_affected=2, errors_nearby=4)])
