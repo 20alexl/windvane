@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.0.37 (2026-12-20)
 
 - **Codex runs windvane's tools without asking, as Claude Code does.** Codex asked before every windvane tool call, and runs that cannot ask, such as `codex exec` and app jobs with approvals off, refused them all. The plugin's MCP settings now approve windvane's own tools, which read and write only windvane's local store. All three install routes carry it. Other tools and their approvals are unchanged.
+
+Tests: the Python tests pass, and with codex-cli 0.179.0 and approvals off, an installed copy ran `memory list_rules` where 1.0.36 refused the call. Update the Codex side with `codex plugin marketplace upgrade windvane`, then `codex plugin add windvane@windvane`.
 
 ## 1.0.36 (2026-12-20)
 
