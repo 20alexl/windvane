@@ -105,8 +105,14 @@ def test_hooks_json_registers_every_event_through_the_client():
                 wire = cmd.rsplit(" ", 1)[1]
                 assert wire in events.EVENTS
                 client = f'-S "${{CLAUDE_PLUGIN_ROOT}}/windvane/daemon_client.py" {wire}'
-                assert cmd == (f'python {client} --% ; r=$?; if [ $r -ne 127 ]; then exit $r; fi; '
-                               f'"${{WINDVANE_PYTHON:-${{CLAUDE_PLUGIN_OPTION_PYTHON:-python3}}}}" {client}')
+                # sh runs the second line and never reads the third; to
+                # PowerShell the second is a comment, opened on the first.
+                assert cmd.split("\n") == [
+                    'set x "\\"<#"',
+                    f'command -v python >/dev/null && exec python {client}; '
+                    f'exec "${{WINDVANE_PYTHON:-${{CLAUDE_PLUGIN_OPTION_PYTHON:-python3}}}}" {client}',
+                    f'#>; python {client}',
+                ]
                 seen[(event, m["matcher"])] = (wire, h["timeout"])
     # Timeouts are seconds (Claude Code's unit): 3 on the per-tool hooks,
     # 5 on the turn-level ones, 10 where a cold client may start the daemon.
@@ -133,7 +139,7 @@ def _shipped_command(tmp_path: Path, code: int) -> str:
     client swapped for one that says what it got and exits with `code`."""
     client = tmp_path / "plug in" / "windvane" / "daemon_client.py"
     client.parent.mkdir(parents=True)
-    client.write_text(f"import sys\nprint(sys.argv[1], sys.stdin.read().strip())\nsys.exit({code})\n", encoding="utf-8")
+    client.write_text(f"import os, sys\nprint(sys.argv[1], sys.stdin.read().strip(), os.getpid())\nsys.exit({code})\n", encoding="utf-8")
     data = json.loads((REPO / "hooks" / "hooks.json").read_text(encoding="utf-8"))
     cmd = data["hooks"]["SessionStart"][0]["hooks"][0]["command"]
     return cmd.replace("${CLAUDE_PLUGIN_ROOT}", client.parent.parent.as_posix())
@@ -157,9 +163,11 @@ def test_a_command_hook_runs_once_whatever_python_is_called(tmp_path: Path, name
     for name in names:
         (bin_dir / name).write_text(f'#!/bin/sh\necho {name} >> "{log}"\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
         (bin_dir / name).chmod(0o755)
-    r = subprocess.run(["/bin/sh", "-c", _shipped_command(tmp_path, code)], input="the event", capture_output=True, text=True,
-                       env={"PATH": str(bin_dir), **env}, timeout=60)
-    assert (r.returncode, r.stdout.strip()) == (code, "session_start_json the event"), r.stderr
+    p = subprocess.Popen(["/bin/sh", "-c", _shipped_command(tmp_path, code)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True, env={"PATH": str(bin_dir), **env})
+    out, err = p.communicate("the event", timeout=60)
+    # The shell became Python (the same pid): it did not wait beside it.
+    assert (p.returncode, out.strip(), err) == (code, f"session_start_json the event {p.pid}", "")
     assert log.read_text().split() == [runs]
 
 
@@ -168,7 +176,8 @@ def test_a_command_hook_runs_once_whatever_python_is_called(tmp_path: Path, name
 def test_a_command_hook_runs_once_in_powershell(tmp_path: Path, code):
     r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _shipped_command(tmp_path, code) + "\nexit $LASTEXITCODE"],
                        input="the event", capture_output=True, text=True, timeout=60)
-    assert (r.returncode, r.stdout.strip()) == (code, "session_start_json the event"), r.stderr
+    assert (r.returncode, r.stderr) == (code, "")
+    assert re.fullmatch(r"session_start_json the event \d+", r.stdout.strip())  # once, and nothing else
 
 
 def test_a_hook_survives_a_working_directory_that_shadows_the_stdlib(tmp_path: Path):

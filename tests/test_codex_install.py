@@ -29,12 +29,10 @@ def test_claude_registration():
         for group in groups:
             [action] = group["hooks"]
             assert action["type"] == "command"
-            # `python` first; the same call again under python3's name follows.
-            words = shlex.split(action["command"])
-            executable, flag, script, handler = words[:4]
+            # The last line is the plain call; test_hooks.py runs the whole.
+            executable, flag, script, handler = shlex.split(action["command"].split("\n#>; ")[1])
             assert (executable, flag) == ("python", "-S")
             assert script == "${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py"
-            assert words[-3:] == [flag, script, handler]
             commands[event].append((group["matcher"], handler))
     assert commands == {
         "UserPromptSubmit": [("", "prompt_json")],

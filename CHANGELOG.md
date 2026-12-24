@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Each command hook starts fewer processes.** The fallback to `python3` added in 1.0.38 kept the shell waiting beside Python, which on Windows with Git Bash cost one more process on every tool call. The shell now hands over to Python: four processes a call there, where 1.0.38 started five. The hooks, their checks and the order in which they look for Python are the same, and a machine without `python` no longer gets a "python: not found" line from each hook.
+
 ## 1.0.38 (2026-12-23)
 
 - **Works where Python is called `python3`.** Ubuntu and many Macs have no `python` command, and every Claude Code command hook failed there, even with the `python` row set. The hooks and the mod now try `python` first and then the interpreter you named, or `python3`. Nothing changes where `python` already worked.

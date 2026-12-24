@@ -42,6 +42,7 @@ Python needs 3.10 or later.
 - `register.ts` mirrors the engine's pressure constants (output reserve, checkpoint margin, heads-up fraction, default compaction point). Change both together.
 - Never write a file with a call that turns line endings into CRLF. The repository is LF, and `.gitattributes` normalises on read, so a CRLF file looks clean in `git status` while its bytes differ. Write bytes with the terminator the file already has.
 - A hook handler must never raise into Claude Code. Failures degrade to an empty answer.
+- A command in `hooks.json` runs in `sh`, Git Bash or PowerShell 5.1, whichever Claude Code picks. Its three lines are one call written for both kinds of shell: `sh` runs the second line, where `exec` replaces the shell and the third is never read; PowerShell sees `<#` on the first line open a comment that `#>` closes, and runs the third. Try a change in all three shells, and count the processes on Windows. The form without a shell (`args`) has no fallback where `python` is missing.
 - The mod writes nothing to the store. The engine writes it.
 
 ## Rules for text
