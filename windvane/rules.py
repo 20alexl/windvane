@@ -41,18 +41,25 @@ PACK_VERSION = 1
 # Detectors (windvane.compliance) for the pack rules a regex can watch.
 # Hand-written and shipped with the rule. ``unattended: deny`` refuses the
 # call when nobody is there to ask (bypass / auto / dontAsk permission modes).
+_DESTRUCTIVE_HEAD = r"(?:^|[;&|(]\s*|\bsudo\s+|\bxargs\s+(?:-\S+\s+)*)rm\s+(?!--cached\b)(?!--help\b)"
+_DESTRUCTIVE_TAIL = (
+    r"|\bgit\s+push\b[^|;\n]*(?:--force\b|-f\b|--force-with-lease)"
+    r"|\bDROP\s+(?:TABLE|DATABASE|SCHEMA|INDEX)\b|\bTRUNCATE\s+TABLE\b"
+    r"|\bformat\s+[a-zA-Z]:|\bmkfs\b|\bdd\s+if=|\bshred\b"
+    r"|\btaskkill\b|\bStop-Process\b|\bpkill\b|\bkillall\b|\bkill\s+-9\b"
+)
+_DESTRUCTIVE_FILES = r"|\bRemove-Item\b[^|;\n]*(?:-Recurse|-Force)|\brmdir\s+/s\b|\bdel\s+/[sq]\b|\brd\s+/s\b"
+
 DESTRUCTIVE_DETECTOR = {
     "tools": ["Bash", "PowerShell"],
     "command": (
-        r"(?:^|[;&|(]\s*|\bsudo\s+|\bxargs\s+(?:-\S+\s+)*)rm\s+(?!--cached\b)(?!--help\b)"
-        r"|\bgit\s+rm\s+(?!--cached\b)"
-        r"|\bRemove-Item\b[^|;\n]*(?:-Recurse|-Force)"
-        r"|\brmdir\s+/s\b|\bdel\s+/[sq]\b|\brd\s+/s\b"
-        r"|\bgit\s+(?:reset\s+--hard|clean\s+-[a-zA-Z]*[fx]|branch\s+-D|checkout\s+--\s|restore\s+--staged|stash\s+drop|filter-branch|filter-repo)"
-        r"|\bgit\s+push\b[^|;\n]*(?:--force\b|-f\b|--force-with-lease)"
-        r"|\bDROP\s+(?:TABLE|DATABASE|SCHEMA|INDEX)\b|\bTRUNCATE\s+TABLE\b"
-        r"|\bformat\s+[a-zA-Z]:|\bmkfs\b|\bdd\s+if=|\bshred\b"
-        r"|\btaskkill\b|\bStop-Process\b|\bpkill\b|\bkillall\b|\bkill\s+-9\b"
+        _DESTRUCTIVE_HEAD
+        + r"|\bgit\s+rm\s+(?![^|;&\n]*--cached\b)"
+        + _DESTRUCTIVE_FILES
+        # branch -d refuses to lose commits, -D does not; restore --staged only unstages.
+        + r"|\bgit\s+(?:reset\s+--hard|clean\s+-[a-zA-Z]*[fx]|branch\s+(?:(?-i:-D)|[^|;&\n]*--force)|checkout\s+--\s"
+        r"|restore\s+(?:(?![^|;&\n]*(?:--staged|(?-i:-S))\b)|[^|;&\n]*(?:--worktree|(?-i:-W))\b)|stash\s+drop|filter-branch|filter-repo)"
+        + _DESTRUCTIVE_TAIL
     ),
     "note": "destructive shell: recursive/forced delete, hard reset, force-push, DROP/TRUNCATE, disk format, kill",
     "unattended": "deny",
@@ -73,6 +80,29 @@ OUTBOUND_DETECTOR = {
     "note": "leaves the machine: push, pull request, publish, outbound POST",
     "unattended": "deny",
 }
+
+# A stored rule keeps the pattern it was seeded with. One that still holds an
+# earlier shipped pattern, unedited, is read as the current one.
+_EARLIER_PATTERNS = {
+    _DESTRUCTIVE_HEAD
+    + r"|\bgit\s+rm\s+(?!--cached\b)"
+    + _DESTRUCTIVE_FILES
+    + r"|\bgit\s+(?:reset\s+--hard|clean\s+-[a-zA-Z]*[fx]|branch\s+-D|checkout\s+--\s|restore\s+--staged|stash\s+drop|filter-branch|filter-repo)"
+    + _DESTRUCTIVE_TAIL: DESTRUCTIVE_DETECTOR["command"],
+}
+_SHIPPED_PATTERNS = {
+    DESTRUCTIVE_DETECTOR["command"]: "destructive",
+    KILL_BY_NAME_DETECTOR["command"]: "kill",
+    OUTBOUND_DETECTOR["command"]: "outbound",
+}
+
+
+def shipped_pattern(command: str) -> "tuple[str, str]":
+    """(the pattern to use, which shipped detector it is); a pattern a
+    person wrote or edited comes back as it is, with ""."""
+    command = _EARLIER_PATTERNS.get(command, command)
+    return command, _SHIPPED_PATTERNS.get(command, "")
+
 
 # The default tier: seeded in every project.
 DEFAULT_RULES: list[dict] = [

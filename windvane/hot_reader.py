@@ -249,9 +249,13 @@ def score_loaded_entries(
     if not all_entries:
         return []
 
+    from windvane.lesson import teaches
+
     scored = []
     ctx_file = context.get("file_path", "")
     for entry in all_entries:
+        if entry.get("category") == "mistake" and not teaches(entry):
+            continue  # a bare error the machine wrote down
         s = score_entry(entry, context)
         if s > 0.1:
             scored.append((entry, s))

@@ -100,6 +100,10 @@ def compile_detector(d: Optional[dict]) -> tuple[Optional[dict], str]:
         "note": d.get("note", ""),
         "unattended": d.get("unattended", "record"),
     }
+    if "command" in d:
+        from windvane.rules import shipped_pattern
+
+        d["command"], c["shipped"] = shipped_pattern(d["command"])
     for key in ("command", "input"):
         if key in d:
             try:
@@ -134,7 +138,14 @@ def call_matches(c: dict, tool_name: str, tool_input: Any) -> Optional[str]:
     if rx is not None:
         if tool_name not in _SHELL_TOOLS:
             return None
-        m = rx.search(str(ti.get("command") or ""))
+        command = str(ti.get("command") or "")
+        m = rx.search(command)
+        if m and c.get("shipped"):
+            # The shipped detectors judge what the command runs, not the text
+            # it searches for or commits. A person's own pattern sees it all.
+            from windvane.shelltext import executed
+
+            m = rx.search(executed(command, powershell=tool_name == "PowerShell"))
         return f"command ~ {m.group(0)[:60]!r}" if m else None
     paths = c.get("paths") or []
     if paths:
@@ -203,6 +214,7 @@ def match_call(rules: list[dict], tool_name: str, tool_input: Any) -> list[dict]
                     "what": what,
                     "note": c.get("note", ""),
                     "unattended": c.get("unattended", "record"),
+                    "shipped": c.get("shipped", ""),
                 }
             )
     return hits
@@ -365,6 +377,45 @@ def rule_text(hits: list[dict], permission_mode: str, context: str = "") -> str:
         )
     else:
         lines.append("  Recorded for the run report. The permission mode does not say whether a person approved this call.")
+    lines.append("</windvane-rule>")
+    return "\n".join(lines)
+
+
+def needs_no_note(hits: list[dict], tool_name: str, tool_input: Any, created: Any = ()) -> bool:
+    """Is this only a plain delete in the temp folder, of a tool cache, or
+    of files this session created? The match is recorded, and an unattended
+    run still refuses it; only the reminder is left out."""
+    if not hits or any(h.get("shipped") != "destructive" for h in hits) or not isinstance(tool_input, dict):
+        return False
+    from windvane.rules import DESTRUCTIVE_DETECTOR
+    from windvane.shelltext import without_throwaway_deletes
+
+    rest = without_throwaway_deletes(str(tool_input.get("command") or ""), created or (), tool_name == "PowerShell")
+    if rest is None:
+        return False
+    compiled, _err = compile_detector(DESTRUCTIVE_DETECTOR)
+    return compiled is not None and call_matches(compiled, tool_name, {"command": rest}) is None
+
+
+def rule_note(state: dict, hits: list[dict], permission_mode: str, context: str = "") -> str:
+    """The reminder for one call: the whole rule the first time since the
+    last compaction, one line after that (the rule is still in context)."""
+    if not hits:
+        return ""
+    cycle = int((state.get("pressure") or {}).get("cycle", 0) or 0)
+    st = compliance_state(state)
+    told = st.get("told")
+    if not isinstance(told, dict) or told.get("cycle") != cycle:
+        told = {"cycle": cycle, "ids": []}
+    new = [h["rule_id"] for h in hits if h["rule_id"] not in told["ids"]]
+    told["ids"] = (told["ids"] + new)[-50:]
+    st["told"] = told
+    if new:
+        return rule_text(hits, permission_mode, context)
+    lines = ["<windvane-rule>Same rule as shown earlier:"]
+    lines.extend(f"  [{h['rule_id']}] {_cut_rule(h['rule'], 80)} -- {h['what']}" for h in hits[:3])
+    if context:
+        lines.append(f"  {context}")
     lines.append("</windvane-rule>")
     return "\n".join(lines)
 

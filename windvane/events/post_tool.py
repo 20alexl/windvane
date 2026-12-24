@@ -20,9 +20,10 @@ import hashlib
 import json
 import re
 import time
+from difflib import SequenceMatcher
 from pathlib import Path
 
-from windvane import atomic
+from windvane import atomic, shelltext
 from windvane.events.common import (
     _append_memory_entry,
     _command_can_run_tests,
@@ -359,6 +360,7 @@ def _error_dejavu(project_dir: str, error_output: str) -> str:
     Returns one line or "". Never raises -- this sits on the failure-hook path.
     """
     try:
+        from windvane.lesson import fix_fits, teaches
         from windvane.mining.patterns import _normalize_error_msg
 
         err_class, err_msg = _parse_error_line(error_output)
@@ -382,7 +384,7 @@ def _error_dejavu(project_dir: str, error_output: str) -> str:
                 stored_ids = _quoted_ids(e.get("example", ""))
                 if fresh_ids and stored_ids and not (fresh_ids & stored_ids):
                     continue  # same shape, different subject -- fix won't transfer
-                if e.get("fix"):
+                if e.get("fix") and fix_fits(e.get("example", "") or pat, e["fix"]):
                     n = e.get("session_count", 0)
                     return (
                         f"Deja vu: {err_class} hit in {n} past session(s) - "
@@ -407,6 +409,8 @@ def _error_dejavu(project_dir: str, error_output: str) -> str:
             fix = ""
             if " - Fix: " in desc:
                 desc, fix = desc.split(" - Fix: ", 1)
+                if not teaches(m):
+                    fix = ""  # the advice every error of this class gets
             desc = " ".join(desc.split())
             label, sep, stored_msg = desc.partition(": ")
             same_class = (
@@ -451,7 +455,6 @@ def _error_dejavu(project_dir: str, error_output: str) -> str:
 # ============================================================================
 
 
-_SEARCH_EXES = frozenset({"grep", "egrep", "fgrep", "rg", "select-string", "sls", "findstr"})
 # Flags of grep / rg / Select-String that take a value (the value is not the pattern).
 _VALUE_FLAGS = frozenset(
     {
@@ -462,13 +465,17 @@ _VALUE_FLAGS = frozenset(
     }
 )
 _PATTERN_FLAGS = frozenset({"-e", "--regexp", "-pattern"})
-_SEGMENT_SPLIT = re.compile(r"&&|\|\||;|\n|\|(?!\|)")
 
 
 def _search_query(command: str) -> str:
     """The pattern of the search a command ran (grep, rg, git grep,
-    Select-String), or "" when the command is not a search."""
-    for seg in _SEGMENT_SPLIT.split(command or ""):
+    Select-String), or "" when the command is not a search. A search that
+    filters another command's output is not one of the code."""
+    before = ""
+    for sep, seg in shelltext.segments(command or "") or []:
+        source, before = before, shelltext.exe_of(seg)
+        if sep in ("|", "|&") and source not in ("get-childitem", "gci"):  # those hand Select-String files
+            continue
         toks = [next(t for t in m if t) if any(m) else "" for m in re.findall(r"\"([^\"]*)\"|'([^']*)'|(\S+)", seg)]
         toks = [t for t in toks if t]
         if not toks:
@@ -478,7 +485,7 @@ def _search_query(command: str) -> str:
             exe = exe[:-4]
         if exe == "git" and len(toks) > 1 and toks[1].lower() == "grep":
             args = toks[2:]
-        elif exe in _SEARCH_EXES:
+        elif exe in shelltext.SEARCH_EXES:
             args = toks[1:]
         else:
             continue
@@ -506,20 +513,37 @@ def _empty_search_hint(project_dir: str, command: str) -> str:
     a search that found nothing. "" when the command was not a search, the
     project has no index, or nothing is near."""
     query = _search_query(command)
-    if not query:
+    name = _searched_name(query)
+    if not name:
         return ""
     try:
         from windvane.code_index import nearest_symbols
+
+        names = nearest_symbols(session_project(project_dir), name, n=5)
     except Exception:
         return ""
-    try:
-        names = nearest_symbols(session_project(project_dir), query, n=5)
-    except Exception:
+    # The name itself is in the code: the search only looked elsewhere.
+    if not names or name.lower() in {n.lower() for n in names}:
         return ""
-    if not names:
+    near = [n for n in names if SequenceMatcher(None, name.lower(), n.lower()).ratio() >= _NEAR_NAME]
+    if not near:
         return ""
-    q = query if len(query) <= 60 else query[:57] + "..."
-    return f'<windvane-search>No match for "{q}"; nearest symbols in the code index: {", ".join(names)}</windvane-search>'
+    return f'<windvane-search>No match for "{query[:60]}"; nearest symbols in the code index: {", ".join(near)}</windvane-search>'
+
+
+# How alike a symbol must be to the name searched for: a misspelling or a
+# renamed part, not a name that only shares a word.
+_NEAR_NAME = 0.75
+_NAME_PATTERN = re.compile(r"(?:\\b|\^)?(?:(?:def|class|function|fn|func|struct|const)\s+)?([A-Za-z_]\w{4,})(?:\\b|\\?\(|\$)?")
+
+
+def _searched_name(query: str) -> str:
+    """The one symbol a search pattern asks for: a snake_case or camelCase
+    name, alone. "" for words, log text and longer patterns."""
+    m = _NAME_PATTERN.fullmatch((query or "").strip())
+    name = m.group(1) if m else ""
+    parts = name.strip("_")
+    return name if "_" in parts or re.search(r"[a-z][A-Z]", parts) else ""
 
 
 def _failure_is_empty_search(error_msg: str) -> bool:

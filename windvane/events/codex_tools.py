@@ -139,8 +139,11 @@ def pre_tool(project_dir: str) -> None:
             # A steer can contain quoted text or a teammate's request.
             # File provenance can help a decision. A prompt cannot grant it.
             state = c.load_state()
-            note = checks._rule_context({"created_paths": state.get("created_paths")}, data["tool_input"])
-            lines.append(compliance.rule_text(matched, data["permission_mode"], note))
+            created = state.get("created_paths")
+            if not compliance.needs_no_note(matched, data["tool_name"], data["tool_input"], created):
+                note = checks._rule_context({"created_paths": created}, data["tool_input"])
+                lines.append(compliance.rule_note(state, matched, data["permission_mode"], note))
+                c.save_state(state)
         if data.get("targets") and not c.check_session_active(project_dir):
             c.mark_session_started(project_dir)
         _file_guidance(project_dir, data, lines)

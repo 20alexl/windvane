@@ -413,6 +413,14 @@ def _hook_pre_bash(project_dir: str) -> None:
             for m in state.get("compliance", {}).get("matches", [])[-len(new):]:
                 if m.get("rule_id") in {d["rule_id"] for d in denied}:
                     m["verdict"] = "denied"
+        # Decided before the state is saved: it keeps which rules were shown.
+        result = ""
+        if new and not denied and not data.get("agent_id"):
+            _st = state if state is not None else {}
+            if _cpl.needs_no_note(new, tool_name, data.get("tool_input"), _st.get("created_paths")):
+                new = []
+            else:
+                result = _cpl.rule_note(_st, new, str(data.get("permission_mode") or ""), _rule_context(_st, data.get("tool_input")))
         if state is not None:
             save_state(state)
         from windvane import shown as _shown
@@ -425,8 +433,6 @@ def _hook_pre_bash(project_dir: str) -> None:
         if data.get("agent_id"):
             return  # recorded (flagged as a subagent's), never nudged
 
-        _ctx = _rule_context(state or {}, data.get("tool_input")) if new else ""
-        result = _cpl.rule_text(new, str(data.get("permission_mode") or ""), _ctx) if new else ""
         if new:
             _shown.log("detector", [{"id": h["rule_id"], "category": "rule"} for h in new[:3]], project=project_dir, session=_sid)
         result = _with_pressure(result, project_dir)

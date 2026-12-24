@@ -329,6 +329,8 @@ def get_past_mistakes(project_memory: dict, project_dir: str = "") -> list[dict]
     (a workspace-root store pools every sub-project's mining; a session in
     one project used to see another's traceback at the top of its banner,
     2026-09-10). Returns list of dicts with 'id', 'content' and 'scope'."""
+    from windvane.lesson import teaches
+
     mistakes = []
     entries = project_memory.get("entries", [])
 
@@ -338,6 +340,8 @@ def get_past_mistakes(project_memory: dict, project_dir: str = "") -> list[dict]
     for entry in sorted_entries:
         if entry.get("archived_at"):
             continue  # acknowledged/hygiene-archived mistakes stay out of banners
+        if entry.get("category") == "mistake" and not teaches(entry):
+            continue  # a bare error the machine wrote down
         content = entry.get("content", "")
         category = entry.get("category", "")
         entry_id = entry.get("id", "")

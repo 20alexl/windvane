@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **A session start no longer stops the daemon.** The hook commands start Python without the installed packages. With the semantic tier on, a session start that came through a command hook could not see the encoder, took the running daemon for one with the wrong settings and stopped it, so the model was loaded again each time and hooks and history searches waited. Such a process no longer judges the daemon.
+- **The delete reminder is about what a command runs.** The shipped detectors no longer match the words of a search, a commit message, or a document written from a quoted heredoc, nor `git branch -d`, `git restore --staged` and `git rm --cached` in any argument order. `git restore <file>`, which discards edits, is now caught. A rule still holding the earlier shipped pattern gets this without being changed; a pattern you wrote or edited matches the whole command as before.
+- **Shorter reminders.** The full rule is shown once after each compaction and one line after that. A delete that stays in the temp folder, a tool cache or files the session created is recorded with no reminder. Autonomy mode refuses the same calls as before.
+- **Only mistakes that teach something are shown.** A mistake written by a hook or the miner appears at session start and before edits only when its fix is about its error. The miner no longer stores the others. Mistakes you or the model logged always appear.
+- **Fewer search hints.** The nearest-symbols line appears only when a search of the code for one snake_case or camelCase name finds nothing and a symbol is close to it.
+
 ## 1.0.37 (2026-12-20)
 
 - **Codex runs windvane's tools without asking, as Claude Code does.** Codex asked before every windvane tool call, and runs that cannot ask, such as `codex exec` and app jobs with approvals off, refused them all. The plugin's MCP settings now approve windvane's own tools, which read and write only windvane's local store. All three install routes carry it. Other tools and their approvals are unchanged.

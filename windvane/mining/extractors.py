@@ -1360,12 +1360,13 @@ def _feed_to_memory_store(
                     session_id=extractions.session_id or "",
                 )
 
-        # Mistakes with clear error types
+        # Mistakes with a clear error type and a fix that is about that error.
+        # The rest stay in the mined history (recurring errors, search).
+        from windvane.lesson import fix_fits
+
         for m in extractions.mistakes:
-            if m.error_type:
-                content = f"MISTAKE: {m.description}"
-                if m.fix:
-                    content += f" — Fix: {m.fix}"
+            if m.error_type and fix_fits(m.description, m.fix):
+                content = f"MISTAKE: {m.description} — Fix: {m.fix}"
                 store.remember_discovery(
                     _target(m.related_files, content),
                     content,

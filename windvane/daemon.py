@@ -929,10 +929,20 @@ def _server_model_matches() -> bool:
     started without the semantic tier says "none"; one whose tier differs
     from the current configuration (the tier switched on or off, the model
     changed) is replaced. A missing MODEL_FILE is a daemon between taking
-    its lock and announcing itself, which is not a mismatch."""
+    its lock and announcing itself, which is not a mismatch.
+
+    The hook commands start Python with ``-S``, which hides the installed
+    packages. Such a process cannot see whether the encoder is installed, so
+    where the tier is asked for it has no say: judging anyway, every session
+    start that came through a command hook stopped a healthy daemon."""
     if not MODEL_FILE.exists():
         return True
     try:
+        if sys.flags.no_site:
+            from windvane import semantic
+
+            if semantic.requested() and not semantic.available():
+                return True
         return MODEL_FILE.read_text().strip() == _model_signature()
     except Exception:
         return False
