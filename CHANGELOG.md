@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.38 (2026-12-23)
 
 - **Works where Python is called `python3`.** Ubuntu and many Macs have no `python` command, and every Claude Code command hook failed there, even with the `python` row set. The hooks and the mod now try `python` first and then the interpreter you named, or `python3`. Nothing changes where `python` already worked.
 - **A session start no longer stops the daemon.** The hook commands start Python without the installed packages. With the semantic tier on, a session start that came through a command hook could not see the encoder, took the running daemon for one with the wrong settings and stopped it, so the model was loaded again each time and hooks and history searches waited. Such a process no longer judges the daemon.
@@ -8,6 +8,8 @@
 - **Shorter reminders.** The full rule is shown once after each compaction and one line after that. A delete that stays in the temp folder, a tool cache or files the session created is recorded with no reminder. Autonomy mode still refuses every real one.
 - **Only mistakes that teach something are shown.** A mistake written by a hook or the miner appears at session start and before edits only when its fix is about its error. The miner no longer stores the others. Mistakes you or the model logged always appear.
 - **Fewer search hints.** The nearest-symbols line appears only when a search of the code for one snake_case or camelCase name finds nothing and a symbol is close to it.
+
+Tests: the Python tests pass on Linux and the mod tests on Windows. Every Claude Code hook command was run as a new user on Ubuntu 24.04 with only `python3`, and in PowerShell and Git Bash on Windows. A session start that stopped the daemon before the fix now leaves it running. macOS was not tested. Sessions already running need `/reload-plugins`.
 
 ## 1.0.37 (2026-12-20)
 
