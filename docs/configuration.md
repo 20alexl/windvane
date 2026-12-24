@@ -112,4 +112,4 @@ Manage rules with the memory tool: `list_rules` to see them with their ids, `add
 | `note` | What the detector catches, for the report. |
 | `unattended` | Set to `deny` to refuse the call in autonomy mode. |
 
-A rule without a detector is advisory. The default pack's detectors cover destructive shell commands, outbound actions (a push, a pull request, a publish, an outbound request) and kill by process name.
+A rule without a detector is advisory. The default pack's detectors cover destructive shell commands, outbound actions (a push, a pull request, a publish, an outbound request) and kill by process name. They judge what a command runs, not the words it searches for, commits or writes into a document; a pattern of your own matches the whole command. The rule is shown in full at its first match after a compaction and in one line after that. A delete that stays in the temp folder, a tool cache or files the session created is recorded without a reminder.
