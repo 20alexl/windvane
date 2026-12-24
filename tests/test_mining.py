@@ -1156,11 +1156,14 @@ def test_the_miner_files_a_no_file_entry_where_the_sessions_edits_point(tmp_path
 def test_an_entry_whose_files_cast_no_vote_follows_the_sessions_edits(tmp_path: Path, monkeypatch):
     store, ws, a, b = _registered(tmp_path, monkeypatch)
     ex = extractors.SessionExtractions(
-        mistakes=[extractors.Mistake(description="KeyError: 'plant'", error_type="KeyError", related_files=["tools/restage.py"])],
+        mistakes=[extractors.Mistake(description="KeyError: 'plant'", fix="Read the plant from the stage file.",
+                                     error_type="KeyError", related_files=["tools/restage.py"]),
+                  extractors.Mistake(description="KeyError: 'bare'", error_type="KeyError", related_files=["tools/restage.py"])],
         session_files=[str(a / "src" / "x.py")],
     )
     extractors._feed_to_memory_store(str(ws), ex, str(store))
     assert any("KeyError: 'plant'" in c for c in _entries(store, "haa"))
+    assert not any("KeyError: 'bare'" in c for c in _entries(store, "haa"))  # no lesson in it
     assert not (store / "projects" / "hws" / "memory.json").exists()
 
 
