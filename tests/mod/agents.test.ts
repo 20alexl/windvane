@@ -112,7 +112,7 @@ test('an empty brief gives no context', async ($, on) => {
 
 test('a failed engine run gives no context', async ($, on) => {
   const called: string[] = []
-  on('env.get', () => ({ value: undefined }))
+  on('env.get', ($, e) => ({ value: e.name === 'USERPROFILE' ? 'C:/Users/nobody' : undefined }))
   on('session.id', () => ({ value: SID }))
   on('session.cwd', () => ({ value: 'E:/demo/proj' }))
   const logged: string[] = []

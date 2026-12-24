@@ -278,6 +278,26 @@ async function fillOf($: EngineInterface): Promise<number | undefined> {
   }
 }
 
+// The interpreter: the one the person named, else `python` on PATH, else
+// `python3`, in the order the command hooks (hooks.json) try them. Ubuntu and
+// many Macs have only python3; on Windows the command is `python`, and
+// `python3` can be the store's placeholder. PATH is looked at once.
+let pathPython: string | undefined
+
+async function interpreterOf($: EngineInterface, configured: string): Promise<string> {
+  const named = pythonOf(await $.env.get('WINDVANE_PYTHON'), configured)
+  if (named) return named
+  if (await $.env.get('USERPROFILE')) return 'python'
+  if (pathPython === undefined) {
+    try {
+      pathPython = (await $.process.run(['python', '-c', ''], { timeoutMs: 5000 })).exitCode === 0 ? 'python' : 'python3'
+    } catch {
+      pathPython = 'python3'
+    }
+  }
+  return pathPython
+}
+
 // The engine interface as the other modules take it (Host, engine.ts):
 // closures over `$`, each call on `$` spelled here. The environment is read
 // here by name; a module asks for the store or the interpreter.
@@ -285,7 +305,7 @@ function hostOf($: EngineInterface): Host {
   return {
     pluginRoot: $.plugin.root,
     store: async () => storePath(await $.env.get('WINDVANE_DIR'), await $.env.get('USERPROFILE'), await $.env.get('HOME')),
-    python: async configured => pythonOf(await $.env.get('WINDVANE_PYTHON'), configured),
+    python: configured => interpreterOf($, configured),
     sessionId: () => $.session.id(),
     cwd: () => $.session.cwd(),
     root: () => $.session.root(),
@@ -344,7 +364,7 @@ async function offerSemantic($: EngineInterface, e: { isInteractive: boolean }, 
   // decision about the tier: nothing to ask (and a scripted session, the
   // demo take among them, is never interrupted by the dialog).
   if (((await $.env.get('WINDVANE_SEMANTIC')) ?? '').trim() !== '') return
-  const python = pythonOf(await $.env.get('WINDVANE_PYTHON'), settings.python)
+  const python = await interpreterOf($, settings.python)
   const env = engineEnv($.plugin.root, storePath(await $.env.get('WINDVANE_DIR'), await $.env.get('USERPROFILE'), await $.env.get('HOME')))
   const rows = await $.config.list()
   // A row a policy owns refuses the change: installing the extra for a row

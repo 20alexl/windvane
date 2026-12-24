@@ -23,7 +23,7 @@ To print every setting as resolved for a project: `python -m windvane.config <pr
 
 | Row | Type | Default | Effect |
 |---|---|---|---|
-| `python` | string | empty | The interpreter that runs the engine (3.10 or later). Empty means `python` on PATH. `WINDVANE_PYTHON` wins over this row. |
+| `python` | string | empty | The interpreter that runs the engine (3.10 or later). Empty means `python` on PATH, else `python3`. `WINDVANE_PYTHON` wins over this row. The command hooks use the row only where there is no `python` on PATH. |
 | `status_segment` | boolean | true | Show the context fill and the checkpoint age in the status line. The fill is a percentage of the compaction window, the figure `/context` shows. The band and the pane stay when it is off. |
 | `result_budget` | string | `60000` | Characters a tool result keeps before its middle is cut. Head and tail stay. `WINDVANE_RESULT_BUDGET` wins over this row. |
 | `semantic` | boolean | false | Use the sentence-transformers encoder for decision capture and memory and session search when the semantic extra is installed. Off, the regex tier scores. The first interactive session offers to install the extra and turn this on. |

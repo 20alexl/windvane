@@ -5,7 +5,7 @@
       {
         "matcher": "",
         "hooks": [
-          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" prompt_json", "timeout": 10, "statusMessage": "Capturing decisions..."}
+          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" prompt_json --% ; r=$?; if [ $r -ne 127 ]; then exit $r; fi; \"${WINDVANE_PYTHON:-${CLAUDE_PLUGIN_OPTION_PYTHON:-python3}}\" -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" prompt_json", "timeout": 10, "statusMessage": "Capturing decisions..."}
         ]
       }
     ],
@@ -13,7 +13,7 @@
       {
         "matcher": "",
         "hooks": [
-          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" pre_call_json", "timeout": 3}
+          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" pre_call_json --% ; r=$?; if [ $r -ne 127 ]; then exit $r; fi; \"${WINDVANE_PYTHON:-${CLAUDE_PLUGIN_OPTION_PYTHON:-python3}}\" -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" pre_call_json", "timeout": 3}
         ]
       }
     ],
@@ -21,7 +21,7 @@
       {
         "matcher": "",
         "hooks": [
-          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" notification_json", "timeout": 3}
+          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" notification_json --% ; r=$?; if [ $r -ne 127 ]; then exit $r; fi; \"${WINDVANE_PYTHON:-${CLAUDE_PLUGIN_OPTION_PYTHON:-python3}}\" -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" notification_json", "timeout": 3}
         ]
       }
     ],
@@ -29,19 +29,19 @@
       {
         "matcher": "Bash|PowerShell",
         "hooks": [
-          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" bash_json", "timeout": 3}
+          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" bash_json --% ; r=$?; if [ $r -ne 127 ]; then exit $r; fi; \"${WINDVANE_PYTHON:-${CLAUDE_PLUGIN_OPTION_PYTHON:-python3}}\" -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" bash_json", "timeout": 3}
         ]
       },
       {
         "matcher": "Edit|Write",
         "hooks": [
-          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" post_edit_json", "timeout": 3}
+          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" post_edit_json --% ; r=$?; if [ $r -ne 127 ]; then exit $r; fi; \"${WINDVANE_PYTHON:-${CLAUDE_PLUGIN_OPTION_PYTHON:-python3}}\" -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" post_edit_json", "timeout": 3}
         ]
       },
       {
         "matcher": "ExitPlanMode|TaskUpdate",
         "hooks": [
-          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" post_milestone_json", "timeout": 3}
+          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" post_milestone_json --% ; r=$?; if [ $r -ne 127 ]; then exit $r; fi; \"${WINDVANE_PYTHON:-${CLAUDE_PLUGIN_OPTION_PYTHON:-python3}}\" -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" post_milestone_json", "timeout": 3}
         ]
       }
     ],
@@ -49,7 +49,7 @@
       {
         "matcher": "",
         "hooks": [
-          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" post_batch_json", "timeout": 3}
+          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" post_batch_json --% ; r=$?; if [ $r -ne 127 ]; then exit $r; fi; \"${WINDVANE_PYTHON:-${CLAUDE_PLUGIN_OPTION_PYTHON:-python3}}\" -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" post_batch_json", "timeout": 3}
         ]
       }
     ],
@@ -57,7 +57,7 @@
       {
         "matcher": "",
         "hooks": [
-          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" stop_failure_json", "timeout": 5}
+          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" stop_failure_json --% ; r=$?; if [ $r -ne 127 ]; then exit $r; fi; \"${WINDVANE_PYTHON:-${CLAUDE_PLUGIN_OPTION_PYTHON:-python3}}\" -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" stop_failure_json", "timeout": 5}
         ]
       }
     ],
@@ -65,7 +65,7 @@
       {
         "matcher": "",
         "hooks": [
-          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" tool_failure_json", "timeout": 3}
+          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" tool_failure_json --% ; r=$?; if [ $r -ne 127 ]; then exit $r; fi; \"${WINDVANE_PYTHON:-${CLAUDE_PLUGIN_OPTION_PYTHON:-python3}}\" -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" tool_failure_json", "timeout": 3}
         ]
       }
     ],
@@ -73,7 +73,7 @@
       {
         "matcher": "",
         "hooks": [
-          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" pre_compact_json", "timeout": 10, "statusMessage": "Saving checkpoint..."}
+          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" pre_compact_json --% ; r=$?; if [ $r -ne 127 ]; then exit $r; fi; \"${WINDVANE_PYTHON:-${CLAUDE_PLUGIN_OPTION_PYTHON:-python3}}\" -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" pre_compact_json", "timeout": 10, "statusMessage": "Saving checkpoint..."}
         ]
       }
     ],
@@ -81,7 +81,7 @@
       {
         "matcher": "",
         "hooks": [
-          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" post_compact_json", "timeout": 5}
+          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" post_compact_json --% ; r=$?; if [ $r -ne 127 ]; then exit $r; fi; \"${WINDVANE_PYTHON:-${CLAUDE_PLUGIN_OPTION_PYTHON:-python3}}\" -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" post_compact_json", "timeout": 5}
         ]
       }
     ],
@@ -89,7 +89,7 @@
       {
         "matcher": "",
         "hooks": [
-          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" session_start_json", "timeout": 10, "statusMessage": "Restoring session..."}
+          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" session_start_json --% ; r=$?; if [ $r -ne 127 ]; then exit $r; fi; \"${WINDVANE_PYTHON:-${CLAUDE_PLUGIN_OPTION_PYTHON:-python3}}\" -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" session_start_json", "timeout": 10, "statusMessage": "Restoring session..."}
         ]
       }
     ],
@@ -97,7 +97,7 @@
       {
         "matcher": "",
         "hooks": [
-          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" stop_json", "timeout": 5, "statusMessage": "Saving session..."}
+          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" stop_json --% ; r=$?; if [ $r -ne 127 ]; then exit $r; fi; \"${WINDVANE_PYTHON:-${CLAUDE_PLUGIN_OPTION_PYTHON:-python3}}\" -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" stop_json", "timeout": 5, "statusMessage": "Saving session..."}
         ]
       }
     ],
@@ -105,7 +105,7 @@
       {
         "matcher": "",
         "hooks": [
-          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" session_end_json", "timeout": 5}
+          {"type": "command", "command": "python -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" session_end_json --% ; r=$?; if [ $r -ne 127 ]; then exit $r; fi; \"${WINDVANE_PYTHON:-${CLAUDE_PLUGIN_OPTION_PYTHON:-python3}}\" -S \"${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py\" session_end_json", "timeout": 5}
         ]
       }
     ]

@@ -13,7 +13,7 @@ type Run = { argv: readonly string[]; init?: { cwd?: string; env?: Record<string
 
 function engine(on: On, stdout: string, exitCode = 0, stderr = ''): Run[] {
   const runs: Run[] = []
-  on('env.get', ($, e) => ({ value: e.name === 'WINDVANE_DIR' ? STORE : undefined }))
+  on('env.get', ($, e) => ({ value: ({ WINDVANE_DIR: STORE, USERPROFILE: 'C:/Users/nobody' } as Record<string, string>)[e.name] }))
   on('session.cwd', () => ({ value: 'E:/demo/proj' }))
   on('process.run', ($, e) => {
     runs.push(e as Run)
@@ -44,7 +44,7 @@ test('/windvane-import shows the counts, and a failure says why', async ($, on) 
   let stdout = '{"copied": 412, "skipped": 7, "dst": "C:/Users/nobody/.windvane"}'
   let exitCode = 0
   const runs: Run[] = []
-  on('env.get', () => ({ value: undefined }))
+  on('env.get', ($, e) => ({ value: e.name === 'USERPROFILE' ? 'C:/Users/nobody' : undefined }))
   on('process.run', ($, e) => {
     runs.push(e as Run)
     return { value: { exitCode, stdout, stderr: 'Traceback: no store to import', isStdoutTruncated: false, isStderrTruncated: false } }

@@ -77,3 +77,22 @@ test('without WINDVANE_PYTHON the python on PATH runs', async ($, on) => {
   expect(runs[0]?.argv).not.toContain('--file')
   expect(runs[0]?.init?.env?.WINDVANE_DIR).toBe('C:/Users/nobody/.windvane')
 })
+
+// Ubuntu and many Macs have python3 and no python.
+test('off Windows, python3 runs where there is no python', async ($, on) => {
+  const runs: Run[] = []
+  mock.env(on, { HOME: '/home/nobody' })
+  on('session.cwd', () => ({ value: '/home/nobody/demo' }))
+  on('ui.selection', () => ({ value: { text: 'keep the ring at twenty' } }))
+  on('process.run', ($, e) => {
+    runs.push(e as Run)
+    if (e.argv[0] === 'python') return ran('', 127, 'python: not found')
+    return ran('{"stored": true, "id": "x1", "project": "/home/nobody/demo"}')
+  })
+
+  expect((await $.command.run({ command: 'remember', ...RUN })).text).toContain('Remembered')
+  await $.command.run({ command: 'remember', ...RUN })
+  // The look for python happens once.
+  expect(runs.map(r => r.argv[0])).toEqual(['python', 'python3', 'python3'])
+  expect(runs[1]?.argv.slice(1, 3)).toEqual(['-m', 'windvane.remember'])
+})

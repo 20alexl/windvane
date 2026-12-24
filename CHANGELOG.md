@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Works where Python is called `python3`.** Ubuntu and many Macs have no `python` command, and every Claude Code command hook failed there, even with the `python` row set. The hooks and the mod now try `python` first and then the interpreter you named, or `python3`. Nothing changes where `python` already worked.
 - **A session start no longer stops the daemon.** The hook commands start Python without the installed packages. With the semantic tier on, a session start that came through a command hook could not see the encoder, took the running daemon for one with the wrong settings and stopped it, so the model was loaded again each time and hooks and history searches waited. Such a process no longer judges the daemon.
 - **The delete reminder is about what a command runs.** The shipped detectors no longer match the words of a search, a commit message, or a document written from a quoted heredoc, nor `git branch -d`, `git restore --staged` and `git rm --cached` in any argument order. `git restore <file>`, which discards edits, is now caught. A rule still holding the earlier shipped pattern gets this without being changed; a pattern you wrote or edited matches the whole command as before.
 - **Shorter reminders.** The full rule is shown once after each compaction and one line after that. A delete that stays in the temp folder, a tool cache or files the session created is recorded with no reminder. Autonomy mode still refuses every real one.

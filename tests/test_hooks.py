@@ -102,9 +102,11 @@ def test_hooks_json_registers_every_event_through_the_client():
             for h in m["hooks"]:
                 assert h["type"] == "command"
                 cmd = h["command"]
-                assert cmd.startswith('python -S "${CLAUDE_PLUGIN_ROOT}/windvane/daemon_client.py" ')
                 wire = cmd.rsplit(" ", 1)[1]
                 assert wire in events.EVENTS
+                client = f'-S "${{CLAUDE_PLUGIN_ROOT}}/windvane/daemon_client.py" {wire}'
+                assert cmd == (f'python {client} --% ; r=$?; if [ $r -ne 127 ]; then exit $r; fi; '
+                               f'"${{WINDVANE_PYTHON:-${{CLAUDE_PLUGIN_OPTION_PYTHON:-python3}}}}" {client}')
                 seen[(event, m["matcher"])] = (wire, h["timeout"])
     # Timeouts are seconds (Claude Code's unit): 3 on the per-tool hooks,
     # 5 on the turn-level ones, 10 where a cold client may start the daemon.
@@ -124,6 +126,49 @@ def test_hooks_json_registers_every_event_through_the_client():
         ("Stop", ""): ("stop_json", 5),
         ("SessionEnd", ""): ("session_end_json", 5),
     }
+
+
+def _shipped_command(tmp_path: Path, code: int) -> str:
+    """The SessionStart command as Claude Code hands it to the shell, its
+    client swapped for one that says what it got and exits with `code`."""
+    client = tmp_path / "plug in" / "windvane" / "daemon_client.py"
+    client.parent.mkdir(parents=True)
+    client.write_text(f"import sys\nprint(sys.argv[1], sys.stdin.read().strip())\nsys.exit({code})\n", encoding="utf-8")
+    data = json.loads((REPO / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+    cmd = data["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    return cmd.replace("${CLAUDE_PLUGIN_ROOT}", client.parent.parent.as_posix())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a PATH with chosen interpreters, made of symlinks")
+@pytest.mark.parametrize("names, env, runs", [
+    (("python",), {}, "python"),
+    (("python", "python3"), {}, "python"),
+    (("python3",), {}, "python3"),
+    (("mine",), {"CLAUDE_PLUGIN_OPTION_PYTHON": "mine"}, "mine"),
+    (("mine", "python3"), {"WINDVANE_PYTHON": "mine", "CLAUDE_PLUGIN_OPTION_PYTHON": "python3"}, "mine"),
+    (("python3",), {"CLAUDE_PLUGIN_OPTION_PYTHON": ""}, "python3"),
+])
+@pytest.mark.parametrize("code", [0, 2])
+def test_a_command_hook_runs_once_whatever_python_is_called(tmp_path: Path, names, env, runs, code):
+    """Ubuntu and many Macs have python3 and no python: every command hook
+    failed there with "python: not found"."""
+    bin_dir, log = tmp_path / "bin", tmp_path / "log"
+    bin_dir.mkdir()
+    for name in names:
+        (bin_dir / name).write_text(f'#!/bin/sh\necho {name} >> "{log}"\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+        (bin_dir / name).chmod(0o755)
+    r = subprocess.run(["/bin/sh", "-c", _shipped_command(tmp_path, code)], input="the event", capture_output=True, text=True,
+                       env={"PATH": str(bin_dir), **env}, timeout=60)
+    assert (r.returncode, r.stdout.strip()) == (code, "session_start_json the event"), r.stderr
+    assert log.read_text().split() == [runs]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the shell Claude Code uses on Windows without Git Bash")
+@pytest.mark.parametrize("code", [0, 2])
+def test_a_command_hook_runs_once_in_powershell(tmp_path: Path, code):
+    r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _shipped_command(tmp_path, code) + "\nexit $LASTEXITCODE"],
+                       input="the event", capture_output=True, text=True, timeout=60)
+    assert (r.returncode, r.stdout.strip()) == (code, "session_start_json the event"), r.stderr
 
 
 def test_a_hook_survives_a_working_directory_that_shadows_the_stdlib(tmp_path: Path):

@@ -3,7 +3,7 @@
 ## Requirements
 
 - Claude Code with plugin support.
-- Python 3.10 or later. The engine uses only the standard library. The interpreter is `python` on PATH, the `python` config row, or the `WINDVANE_PYTHON` environment variable, in that order of increasing priority.
+- Python 3.10 or later. The engine uses only the standard library. It can be called `python` or, on macOS and Linux, `python3`; on Windows it has to be `python`. To name another one, see [the interpreter](troubleshooting.md#the-interpreter). Where these pages say `python`, type `python3` if that is your command.
 - The semantic tier is optional and needs the `semantic` extra (see [troubleshooting](troubleshooting.md#the-semantic-extra)).
 
 ## Install

@@ -43,7 +43,7 @@ The daemon is optional for correctness. Without it every hook still runs, in its
 
 ## The interpreter
 
-Every part of the engine is run with the interpreter named by `WINDVANE_PYTHON`, else the `python` row, else `python` on PATH. The classic hooks in `hooks/hooks.json` run `python` from PATH directly, so on a machine where `python` is not on PATH they fail even when the row is set. Put a working `python` on PATH, or accept that only the mod's own engine calls (tools, commands, the compaction brief, agent briefs) use the row.
+Every part of the engine is run with the interpreter named by `WINDVANE_PYTHON`, else the `python` row, else `python` on PATH, else `python3`. The classic hooks in `hooks/hooks.json` try `python` on PATH first, and use the variable, the row or `python3` only where there is no `python`. So if `python` on your PATH is older than 3.10, the hooks fail even when the row is set: put a newer one first on PATH. On Windows the command has to be `python`; the hooks look for `python3` only when they run in Git Bash.
 
 When the mod cannot start the interpreter it says so: `python did not run`, followed by the cause, and advice to set the row or `WINDVANE_PYTHON` to a 3.10 or later interpreter. The setup check exits with status 1 and names the minimum when the interpreter is older than 3.10.
 

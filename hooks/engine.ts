@@ -26,7 +26,8 @@ export type Host = {
   pluginRoot: string
   // The store: WINDVANE_DIR, else .windvane under the home folder.
   store(): Promise<string>
-  // The interpreter: WINDVANE_PYTHON, else the python option, else `python`.
+  // The interpreter: WINDVANE_PYTHON, else the python option, else `python`,
+  // else `python3` where there is no `python`.
   python(configured: string): Promise<string>
   sessionId(): Promise<string>
   cwd(): Promise<string>
@@ -115,10 +116,10 @@ export function settingsOf(options: PluginOptions | undefined): Settings {
   }
 }
 
-// The interpreter: WINDVANE_PYTHON wins, then the python option, then
-// whatever `python` resolves to on PATH.
+// The interpreter the person named: WINDVANE_PYTHON wins over the python
+// option; '' when neither is set, and PATH decides (register.ts).
 export function pythonOf(env: string | undefined, configured: string): string {
-  return (env && env.trim()) || configured.trim() || 'python'
+  return (env && env.trim()) || configured.trim()
 }
 
 // The environment a run of the engine gets over the host's own: the engine
