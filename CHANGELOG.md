@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.0.39 (2026-12-24)
 
 - **Each command hook starts fewer processes.** The fallback to `python3` added in 1.0.38 kept the shell waiting beside Python, which on Windows with Git Bash cost one more process on every tool call. The shell now hands over to Python: four processes a call there, where 1.0.38 started five. The hooks, their checks and the order in which they look for Python are the same, and a machine without `python` no longer gets a "python: not found" line from each hook.
+
+Tests: the Python tests pass on Linux and the mod tests on Windows. Every Claude Code hook command was run in Git Bash and PowerShell on Windows and on Ubuntu 24.04 with only `python3`, and headless Claude Code sessions on Windows ran the hooks in each of the two shells. The processes were counted on Windows. macOS was not tested. Sessions already running need `/reload-plugins`.
 
 ## 1.0.38 (2026-12-23)
 

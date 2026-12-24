@@ -85,7 +85,8 @@ def _hook(project, event, thread=THREAD, claude=False, **fields):
     [group] = hooks[event]
     [action] = group["hooks"]
     command = action["commandWindows" if os.name == "nt" and not claude else "command"]
-    command = command.replace("${CLAUDE_PLUGIN_ROOT}", ROOT.as_posix())
+    # No shell here: of the Claude command's three lines, the plain call.
+    command = command.replace("${CLAUDE_PLUGIN_ROOT}", ROOT.as_posix()).split("\n#>; ")[-1]
     payload = dict(session_id=thread, cwd=str(project), hook_event_name=event, **fields)
     proc = subprocess.run([sys.executable, *shlex.split(command)[1:]], cwd=project, check=True,
                           input=json.dumps(payload).encode(), capture_output=True, timeout=action["timeout"])
